@@ -19,7 +19,7 @@ import { addressService } from './services/address.service';
 import { fiatService } from './services/fiat.service';
 import { notificationService } from './services/notification.service';
 import { chainWatcher } from './services/chain-watcher.service';
-import { authMiddleware } from './middleware/auth';
+import { authMiddleware, verifyNotificationSubscriptions } from './middleware/auth';
 import { config } from './config';
 
 const SSE_HEARTBEAT_MS = 20000;
@@ -250,9 +250,11 @@ export function createApp() {
     return c.json(await walletService.getHistory(walletId));
   });
 
-  app.get(NOTIFICATION_PATH, c => {
-    const walletId = c.req.header('x-wallet-id');
-    if (!walletId) return c.json({ code: 'NOT_FOUND', message: 'Wallet not found' }, 404);
+  const streamWalletNotifications = (
+    c: Context,
+    walletIds: string[],
+    singleWallet: boolean
+  ) => {
     c.header('Cache-Control', 'no-cache, no-transform');
     c.header('X-Accel-Buffering', 'no');
 
@@ -265,30 +267,66 @@ export function createApp() {
         resolve?.();
       };
 
-      const unsubscribe = notificationService.subscribe(walletId, event => {
-        queue.push(event);
+      const unsubscribes = walletIds.map(id =>
+        notificationService.subscribe(id, event => {
+          queue.push(event);
+          wakeUp();
+        })
+      );
+
+      let cleaned = false;
+      const watchedIds = new Set<string>();
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        for (const unsub of unsubscribes) unsub();
         wakeUp();
-      });
-      stream.onAbort(() => {
-        unsubscribe();
-        wakeUp();
-        void chainWatcher.unwatchWallet(walletId);
-      });
+        for (const id of watchedIds) {
+          void chainWatcher.unwatchWallet(id);
+        }
+        watchedIds.clear();
+      };
+
+      stream.onAbort(cleanup);
 
       try {
-        const watch = await chainWatcher.watchWallet(walletId).catch(err => {
-          console.warn(`[cws] chain watch failed for ${walletId}: ${(err as Error).message}`);
-          return { watched: 0, chain: undefined };
-        });
+        const watches = await Promise.all(
+          walletIds.map(async id => {
+            const watch = await chainWatcher.watchWallet(id).catch(err => {
+              console.warn(`[cws] chain watch failed for ${id}: ${(err as Error).message}`);
+              return { watched: 0, chain: undefined };
+            });
+            if (cleaned || stream.aborted || stream.closed) {
+              await chainWatcher.unwatchWallet(id);
+            } else {
+              watchedIds.add(id);
+            }
+            return watch;
+          })
+        );
 
-        if (stream.aborted || stream.closed) {
-          await chainWatcher.unwatchWallet(walletId);
+        if (cleaned || stream.aborted || stream.closed) {
+          cleanup();
           return;
         }
 
+        const totalWatched = watches.reduce((sum, w) => sum + w.watched, 0);
         await stream.writeSSE({
           event: 'ready',
-          data: JSON.stringify({ walletId, at: Date.now(), watching: watch.watched, chain: watch.chain })
+          data: JSON.stringify(
+            singleWallet
+              ? {
+                  walletId: walletIds[0],
+                  at: Date.now(),
+                  watching: watches[0]?.watched ?? 0,
+                  chain: watches[0]?.chain
+                }
+              : {
+                  walletIds,
+                  at: Date.now(),
+                  watching: totalWatched
+                }
+          )
         });
 
         while (!stream.aborted && !stream.closed) {
@@ -320,9 +358,24 @@ export function createApp() {
       } catch {
         // Client disconnected mid-write.
       } finally {
-        unsubscribe();
+        cleanup();
       }
     });
+  };
+
+  app.get(NOTIFICATION_PATH, c => {
+    const walletId = c.req.header('x-wallet-id') ?? (c.get('walletId') as string | undefined);
+    if (!walletId) return c.json({ code: 'NOT_FOUND', message: 'Wallet not found' }, 404);
+    return streamWalletNotifications(c, [walletId], true);
+  });
+
+  app.post(NOTIFICATION_PATH, async c => {
+    const body = await c.req.json().catch(() => null);
+    const verified = await verifyNotificationSubscriptions(body?.subscriptions);
+    if (!verified.ok) {
+      return c.json({ code: verified.code, message: verified.message }, verified.status);
+    }
+    return streamWalletNotifications(c, verified.walletIds, false);
   });
 
   app.post('/v1/pushnotifications/subscriptions/', async c => {
