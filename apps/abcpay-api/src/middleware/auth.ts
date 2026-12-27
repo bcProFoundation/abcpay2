@@ -1,5 +1,9 @@
 import type { Context, Next } from 'hono';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
+import {
+  NOTIFICATION_PATH,
+  type WalletNotificationSubscription
+} from '@bcpros/abcpay-models';
 import {
   isTimestampFresh,
   verifyRequest,
@@ -8,6 +12,8 @@ import {
 import { db } from '../db';
 import { copayers, identities } from '../db/schema';
 import { config } from '../config';
+
+const MAX_MULTIPLEXED_SUBSCRIPTIONS = 100;
 
 function isPublicPath(method: string, path: string): boolean {
   const route = path.split('?')[0] ?? path;
@@ -29,7 +35,87 @@ function isPublicPath(method: string, path: string): boolean {
   if (method === 'GET' && path.match(/^\/v1\/wallets\/[^/]+\/join-info\/?$/)) return true;
   if (method === 'GET' && path.match(/^\/v1\/copayers\/[^/]+\/wallets\/?$/)) return true;
   if (method === 'POST' && path.match(/^\/v1\/wallets\/recover\/?$/)) return true;
+  // Per-subscription signatures are verified inside the POST /v1/notifications/ handler.
+  if (method === 'POST' && route.match(/^\/v1\/notifications\/?$/)) return true;
   return false;
+}
+
+export type VerifyNotificationSubscriptionsResult =
+  | { ok: true; walletIds: string[] }
+  | { ok: false; status: 400 | 401 | 403; code: string; message: string };
+
+export async function verifyNotificationSubscriptions(
+  subscriptions: unknown
+): Promise<VerifyNotificationSubscriptionsResult> {
+  if (!Array.isArray(subscriptions) || subscriptions.length === 0) {
+    return { ok: false, status: 400, code: 'BAD_REQUEST', message: 'subscriptions must be a non-empty array' };
+  }
+  if (subscriptions.length > MAX_MULTIPLEXED_SUBSCRIPTIONS) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BAD_REQUEST',
+      message: `At most ${MAX_MULTIPLEXED_SUBSCRIPTIONS} subscriptions per stream`
+    };
+  }
+
+  const parsed: WalletNotificationSubscription[] = [];
+  for (const raw of subscriptions) {
+    const item = raw as Partial<WalletNotificationSubscription> | null;
+    if (!item || typeof item.walletId !== 'string' || !item.walletId) {
+      return { ok: false, status: 400, code: 'BAD_REQUEST', message: 'Each subscription requires walletId' };
+    }
+    if (config.requireAuth) {
+      if (
+        typeof item.copayerId !== 'string' ||
+        !item.copayerId ||
+        typeof item.signature !== 'string' ||
+        !item.signature
+      ) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'NOT_AUTHORIZED',
+          message: 'Missing authentication fields for subscription'
+        };
+      }
+    }
+    parsed.push({
+      walletId: item.walletId,
+      copayerId: item.copayerId ?? '',
+      signature: item.signature ?? ''
+    });
+  }
+
+  if (config.requireAuth) {
+    const uniqueCopayerIds = [...new Set(parsed.map(s => s.copayerId))];
+    const rows = await db
+      .select()
+      .from(copayers)
+      .where(inArray(copayers.copayerId, uniqueCopayerIds));
+    const byCopayer = new Map(rows.map(row => [row.copayerId, row]));
+
+    for (const sub of parsed) {
+      const copayer = byCopayer.get(sub.copayerId);
+      if (!copayer) {
+        return { ok: false, status: 401, code: 'NOT_AUTHORIZED', message: 'Unknown copayer' };
+      }
+      if (copayer.walletId !== sub.walletId) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'FORBIDDEN',
+          message: 'Wallet id does not match request identity'
+        };
+      }
+      const payload = JSON.stringify({ walletId: sub.walletId, copayerId: sub.copayerId });
+      if (!verifyRequest(copayer.requestPubKey, sub.signature, 'POST', NOTIFICATION_PATH, payload)) {
+        return { ok: false, status: 401, code: 'NOT_AUTHORIZED', message: 'Invalid signature' };
+      }
+    }
+  }
+
+  return { ok: true, walletIds: [...new Set(parsed.map(s => s.walletId))] };
 }
 
 const nonceTtlMs = 2 * 300_000;

@@ -11,8 +11,11 @@ import {
 import { useNavigate } from 'react-router-dom';
 import type { NotificationEvent } from '@bcpros/abcpay-models';
 import { useWallets, labelForAccount } from './WalletContext';
-import { subscribeToWalletNotifications, type NotificationConnectionState } from '../lib/events';
-import { api } from '../lib/api';
+import {
+  subscribeToWalletNotificationsBatch,
+  type NotificationConnectionState
+} from '../lib/events';
+import { api, type AuthContext } from '../lib/api';
 import {
   formatNotificationEvent,
   getNotificationPermission,
@@ -65,7 +68,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   });
 
   const handlersRef = useRef(new Map<string, Set<(event: NotificationEvent) => void>>());
-  const closersRef = useRef(new Map<string, () => void>());
+  const closeStreamRef = useRef<(() => void) | null>(null);
   const refreshTimerRef = useRef<number | undefined>(undefined);
   const refreshBalancesRef = useRef(refreshBalances);
   refreshBalancesRef.current = refreshBalances;
@@ -228,63 +231,73 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   }, [installPromptEvent]);
 
   useEffect(() => {
-    const activeIds = new Set(wallets.map(wallet => wallet.id));
+    closeStreamRef.current?.();
+    closeStreamRef.current = null;
 
-    for (const [walletId, close] of closersRef.current) {
-      if (!activeIds.has(walletId)) {
-        close();
-        closersRef.current.delete(walletId);
+    const auths = wallets
+      .map(wallet => authFor(wallet.id))
+      .filter((auth): auth is AuthContext => Boolean(auth));
+
+    if (auths.length === 0) {
+      setStates({});
+      return;
+    }
+
+    const activeIds = new Set(auths.map(auth => auth.walletId));
+    setStates(previous => {
+      const next: Record<string, NotificationConnectionState> = {};
+      for (const [id, state] of Object.entries(previous)) {
+        if (activeIds.has(id)) next[id] = state;
       }
-    }
+      return next;
+    });
 
-    for (const wallet of wallets) {
-      if (closersRef.current.has(wallet.id)) continue;
-      const auth = authFor(wallet.id);
-      if (!auth) continue;
-
-      const close = subscribeToWalletNotifications(auth, {
-        onEvent: event => {
-          for (const handler of handlersRef.current.get(wallet.id) ?? []) {
-            handler(event);
-          }
-          scheduleRefresh();
-
-          const currentAccount = walletsRef.current.find(w => w.id === wallet.id);
-          const formatted = formatNotificationEvent(
-            event,
-            currentAccount
-              ? {
-                  id: currentAccount.id,
-                  coin: currentAccount.coin,
-                  label: labelForAccount(currentAccount)
-                }
-              : undefined
-          );
-          if (formatted) {
-            void showSystemNotification(formatted);
-          }
-        },
-        onState: state => {
-          setStates(previous => {
-            const prior = previous[wallet.id];
-            // Catch anything missed while the stream was down — no interval polling.
-            if (state === 'connected' && prior && prior !== 'connected') {
-              scheduleRefresh();
-            }
-            return prior === state ? previous : { ...previous, [wallet.id]: state };
-          });
+    closeStreamRef.current = subscribeToWalletNotificationsBatch(auths, {
+      onEvent: event => {
+        for (const handler of handlersRef.current.get(event.walletId) ?? []) {
+          handler(event);
         }
-      });
-      closersRef.current.set(wallet.id, close);
-    }
+        scheduleRefresh();
+
+        const currentAccount = walletsRef.current.find(w => w.id === event.walletId);
+        const formatted = formatNotificationEvent(
+          event,
+          currentAccount
+            ? {
+                id: currentAccount.id,
+                coin: currentAccount.coin,
+                label: labelForAccount(currentAccount)
+              }
+            : undefined
+        );
+        if (formatted) {
+          void showSystemNotification(formatted);
+        }
+      },
+      onState: (walletId, state) => {
+        setStates(previous => {
+          const prior = previous[walletId];
+          // Catch anything missed while the stream was down — no interval polling.
+          if (state === 'connected' && prior && prior !== 'connected') {
+            scheduleRefresh();
+          }
+          return prior === state ? previous : { ...previous, [walletId]: state };
+        });
+      }
+    });
+
+    return () => {
+      closeStreamRef.current?.();
+      closeStreamRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [walletKey, scheduleRefresh]);
 
   useEffect(
     () => () => {
       window.clearTimeout(refreshTimerRef.current);
-      for (const close of closersRef.current.values()) close();
-      closersRef.current.clear();
+      closeStreamRef.current?.();
+      closeStreamRef.current = null;
     },
     []
   );

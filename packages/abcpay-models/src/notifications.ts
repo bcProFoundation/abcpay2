@@ -26,6 +26,16 @@ export interface NotificationEvent {
 
 export const NOTIFICATION_PATH = '/v1/notifications/';
 
+export interface WalletNotificationSubscription {
+  walletId: string;
+  copayerId: string;
+  signature: string;
+}
+
+export interface MultiplexedNotificationRequest {
+  subscriptions: WalletNotificationSubscription[];
+}
+
 export interface EnvelopeNotificationEvent {
   type: 'envelope.received';
   identity: string;
