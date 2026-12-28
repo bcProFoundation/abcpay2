@@ -38,7 +38,7 @@ export function JoinWalletPage() {
         coin: data.coin
       });
 
-      saveCredentials(result.walletId, result.credentials);
+      await saveCredentials(result.walletId, result.credentials);
 
       const localWallet = walletFromBwc(
         result.walletId,

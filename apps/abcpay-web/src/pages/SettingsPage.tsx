@@ -8,6 +8,7 @@ import {
 } from '../context/WalletContext';
 import { useNotifications } from '../context/NotificationContext';
 import { TokenIcon } from '../components/TokenIcon';
+import { SecuritySettingsSection } from '../components/SecuritySettingsSection';
 import { API_URL } from '../lib/api';
 import { tokenLabel } from '../lib/token-format';
 
@@ -105,8 +106,10 @@ export function SettingsPage() {
           to="/restore"
           className="block p-4 bg-[var(--abcpay-surface)] rounded-xl hover:bg-[var(--abcpay-surface-2)]"
         >
-          Restore Wallet from seed phrase
+          Restore Wallet (seed phrase, cloud backup, or encrypted file)
         </Link>
+
+        <SecuritySettingsSection />
 
         <div className="p-4 bg-[var(--abcpay-surface)] rounded-xl">
           <p className="font-medium mb-1">Tokens</p>

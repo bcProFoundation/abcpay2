@@ -371,7 +371,9 @@ function parseStoredCredentials(walletId: string, wallets: LocalWallet[]): Store
     }
 
     if (dirty) {
-      saveCredentials(walletId, JSON.stringify({ ...stored, keys: { ...stored.keys } }));
+      void saveCredentials(walletId, JSON.stringify({ ...stored, keys: { ...stored.keys } })).catch(
+        err => console.warn('[abcpay] failed to persist updated request keys:', err)
+      );
     }
 
     return {

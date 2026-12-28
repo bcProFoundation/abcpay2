@@ -59,7 +59,7 @@ export function CreateWalletPage() {
         n
       });
 
-      saveCredentials(result.walletId, result.credentials);
+      await saveCredentials(result.walletId, result.credentials);
 
       const localWallet = walletFromBwc(
         result.walletId,

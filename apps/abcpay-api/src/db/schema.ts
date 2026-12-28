@@ -1,4 +1,16 @@
-import { bigint, boolean, index, integer, jsonb, pgTable, text, timestamp, uuid, varchar } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  varchar
+} from 'drizzle-orm/pg-core';
 
 export const wallets = pgTable('wallets', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -127,3 +139,26 @@ export const copayerLookup = pgTable('copayer_lookup', {
   copayerId: varchar('copayer_id', { length: 64 }).notNull().unique(),
   walletId: varchar('wallet_id', { length: 64 }).notNull()
 });
+
+export const encryptedSeedBackups = pgTable(
+  'encrypted_seed_backups',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    backupId: varchar('backup_id', { length: 64 }).notNull(),
+    profileId: varchar('profile_id', { length: 64 }).notNull().default('default'),
+    walletId: varchar('wallet_id', { length: 128 }).notNull(),
+    revision: integer('revision').notNull().default(1),
+    deleted: boolean('deleted').notNull().default(false),
+    envelope: jsonb('envelope'),
+    envelopeSha256: varchar('envelope_sha256', { length: 64 }),
+    authPubKeys: jsonb('auth_pub_keys').notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => ({
+    slotUniqueIdx: uniqueIndex('encrypted_seed_backups_slot_idx').on(
+      table.backupId,
+      table.profileId
+    )
+  })
+);
