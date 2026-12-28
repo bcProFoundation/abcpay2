@@ -1,16 +1,91 @@
 import type {
   AddressResponse,
+  BackupDeleteResponse,
+  BackupRecordResponse,
   BalanceResponse,
   CreateTxProposalRequest,
   CreateWalletRequest,
+  DeleteBackupRequest,
   JoinInfo,
   JoinWalletRequest,
+  PutBackupRequest,
   SupportedCoin,
   TxHistoryItem,
   TxProposal,
   WalletResponse
 } from '@bcpros/abcpay-models';
-import { signRequest } from '@bcpros/abcpay-wallet-core';
+import { bytesToHex, signRequest, signRequestV5 } from '@bcpros/abcpay-wallet-core';
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly currentRevision?: number
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+export interface V5KeyAuth {
+  privKeyHex: string;
+  pubKeyHex: string;
+}
+
+function randomNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+async function apiFetchV5<T>(
+  path: string,
+  options: RequestInit,
+  auth: V5KeyAuth
+): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  const bodyRaw = typeof options.body === 'string' ? options.body : '';
+  const ts = Date.now();
+  const nonce = randomNonce();
+  const sig = signRequestV5(auth.privKeyHex, method, path, ts, nonce, bodyRaw);
+
+  const reqHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-identity': auth.pubKeyHex,
+    'x-timestamp': String(ts),
+    'x-nonce': nonce,
+    'x-signature': sig,
+    ...(options.headers as Record<string, string>)
+  };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      ...options,
+      headers: reqHeaders,
+      signal: options.signal ?? controller.signal,
+      cache: 'no-store'
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ code: 'REQUEST_FAILED', message: res.statusText }));
+    throw new ApiError(
+      res.status,
+      err.code ?? 'REQUEST_FAILED',
+      err.message ?? 'Request failed',
+      typeof err.currentRevision === 'number' ? err.currentRevision : undefined
+    );
+  }
+
+  if (res.status === 204) return undefined as T;
+  return res.json();
+}
 
 export const API_URL = import.meta.env.VITE_API_URL ?? import.meta.env.VITE_BWS_URL ?? '/cws/api';
 
@@ -298,6 +373,47 @@ export const api = {
       `/v2/pushnotifications/subscriptions/${encodeURIComponent(token)}`,
       { method: 'DELETE' },
       headersFromAuth(auth)
+    );
+  },
+
+  getNodeInfo(): Promise<{
+    name: string;
+    version: string;
+    features?: { encryptedBackups?: boolean };
+  }> {
+    return apiFetch('/v5/node-info');
+  },
+
+  getBackup(
+    backupId: string,
+    auth: V5KeyAuth,
+    profileId = 'default'
+  ): Promise<BackupRecordResponse> {
+    const query = profileId && profileId !== 'default' ? `?profileId=${encodeURIComponent(profileId)}` : '';
+    return apiFetchV5(`/v5/backups/${encodeURIComponent(backupId)}${query}`, { method: 'GET' }, auth);
+  },
+
+  putBackup(
+    backupId: string,
+    body: PutBackupRequest,
+    auth: V5KeyAuth
+  ): Promise<BackupRecordResponse> {
+    return apiFetchV5(
+      `/v5/backups/${encodeURIComponent(backupId)}`,
+      { method: 'PUT', body: JSON.stringify(body) },
+      auth
+    );
+  },
+
+  deleteBackup(
+    backupId: string,
+    body: DeleteBackupRequest,
+    auth: V5KeyAuth
+  ): Promise<BackupDeleteResponse> {
+    return apiFetchV5(
+      `/v5/backups/${encodeURIComponent(backupId)}`,
+      { method: 'DELETE', body: JSON.stringify(body) },
+      auth
     );
   }
 };

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   XEC_NATIVE_COIN_TYPE,
@@ -16,6 +16,12 @@ import {
 import { api } from '../lib/api';
 import { saveCredentials } from '../lib/credentials-store';
 import { persistJoinRecord } from '../lib/proposal-verify';
+import { decryptEncryptedBackupFile } from '../lib/vault';
+import {
+  restoreCloudBackupWithPasskey,
+  restoreCloudBackupWithPassword
+} from '../lib/cloud-backup';
+import { isPasskeySupported } from '../lib/passkey';
 import {
   useWallets,
   walletFromResponse,
@@ -26,60 +32,119 @@ import {
 
 const SEED_ID_RE = /^(02|03)[0-9a-fA-F]{64}$/;
 
+type RestoreTab = 'seed' | 'cloud' | 'file';
+
 export function RestorePage() {
   const navigate = useNavigate();
   const { addAccounts } = useWallets();
+
+  const [tab, setTab] = useState<RestoreTab>('seed');
   const [mnemonic, setMnemonic] = useState('');
   const [pin, setPin] = useState('');
   const [name, setName] = useState('Restored');
+
+  // Cloud backup restore state
+  const [cloudHandle, setCloudHandle] = useState('');
+  const [cloudPassword, setCloudPassword] = useState('');
+
+  // File backup restore state
+  const [fileText, setFileText] = useState('');
+  const [fileName, setFileName] = useState('');
+  const [filePassword, setFilePassword] = useState('');
+
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [restored, setRestored] = useState<LocalAccount[] | null>(null);
 
-  const onSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const phrase = mnemonic.trim().toLowerCase().replace(/\s+/g, ' ');
+  const recoverSeedAccounts = async (
+    rawPhrase: string,
+    walletLabel: string,
+    pinValue = ''
+  ): Promise<LocalAccount[]> => {
+    const phrase = rawPhrase.trim().toLowerCase().replace(/\s+/g, ' ');
     if (!isValidMnemonic(phrase)) {
-      setError('Invalid recovery phrase');
-      return;
+      throw new Error('Invalid recovery phrase');
     }
-    setLoading(true);
-    setError('');
-    setRestored(null);
-    try {
-      // A seed is a Wallet. Derive every Account under it (XEC 1899/899/145
-      // and DOGE 3, single-sig 44' and multisig 48') and ask the server for
-      // all migrated Accounts matching any of them — by copayer, by xpub,
-      // and by Wallet (seed) id, which alone covers every Account.
-      const candidates = restoreCandidatesForMnemonic(phrase);
-      const byCopayer = new Map(candidates.map(c => [c.copayerId, c]));
-      const byXpub = new Map(candidates.map(c => [c.xPubKey, c]));
-      const seedId = seedIdForCredentials(candidates[0]);
 
-      const recovered = (
-        await api.recoverWallets({
-          copayerIds: [...byCopayer.keys()],
-          xPubKeys: [...byXpub.keys()],
-          requestPubKeys: [seedId]
-        })
+    // A seed is a Wallet. Derive every Account under it (XEC 1899/899/145
+    // and DOGE 3, single-sig 44' and multisig 48') and ask the server for
+    // all migrated Accounts matching any of them — by copayer, by xpub,
+    // and by Wallet (seed) id, which alone covers every Account.
+    const candidates = restoreCandidatesForMnemonic(phrase);
+    const byCopayer = new Map(candidates.map(c => [c.copayerId, c]));
+    const byXpub = new Map(candidates.map(c => [c.xPubKey, c]));
+    const seedId = seedIdForCredentials(candidates[0]);
+
+    const recovered = (
+      await api.recoverWallets({
+        copayerIds: [...byCopayer.keys()],
+        xPubKeys: [...byXpub.keys()],
+        requestPubKeys: [seedId]
+      })
+    ).wallets;
+    const byAccountId = new Map(recovered.map(w => [w.id, w]));
+    const matches = [...byAccountId.values()];
+
+    const trimmedPin = pinValue.trim();
+    if (trimmedPin && SEED_ID_RE.test(trimmedPin)) {
+      const seeded = (
+        await api.recoverWallets({ requestPubKeys: [trimmedPin.toLowerCase()] })
       ).wallets;
-      const byAccountId = new Map(recovered.map(w => [w.id, w]));
-      let matches = [...byAccountId.values()];
+      for (const info of seeded) {
+        if (!byAccountId.has(info.id)) matches.push(info);
+      }
+    } else if (trimmedPin) {
+      const info = await api.getJoinInfo(trimmedPin);
+      const isMultisig = info.n > 1;
+      let creds = createCredentials({
+        coin: info.coin,
+        mnemonic: phrase,
+        isMultisig,
+        usePurpose48: isMultisig,
+        coinType: info.coinType
+      });
 
-      const pinValue = pin.trim();
-      if (pinValue && SEED_ID_RE.test(pinValue)) {
-        // Wallet ID pointing at a seed: recover every Account under it.
-        const seeded = (
-          await api.recoverWallets({ requestPubKeys: [pinValue.toLowerCase()] })
-        ).wallets;
-        for (const info of seeded) {
-          if (!byAccountId.has(info.id)) matches.push(info);
+      if (!info.coinType && info.coin === 'xec') {
+        const fallbackTypes = [
+          isMultisig ? XEC_TOKEN_AWARE_COIN_TYPE : XEC_NATIVE_COIN_TYPE,
+          XEC_RAIPAY_COIN_TYPE
+        ];
+        for (const coinType of fallbackTypes) {
+          const candidate = createCredentials({
+            coin: info.coin,
+            mnemonic: phrase,
+            isMultisig,
+            usePurpose48: isMultisig,
+            coinType
+          });
+          try {
+            const probe = await api.probeJoinWallet(info.id, {
+              name: walletLabel,
+              coin: info.coin,
+              xPubKey: candidate.xPubKey,
+              requestPubKey: candidate.requestPubKey
+            });
+            if (probe.copayerExists) {
+              creds = candidate;
+              break;
+            }
+          } catch {
+            // try next variant
+          }
         }
-      } else if (pinValue) {
-        // Legacy internal account id — kept for compatibility, not shown in UI.
-        const info = await api.getJoinInfo(pinValue);
-        const isMultisig = info.n > 1;
-        let creds = createCredentials({
+      }
+      byCopayer.set(creds.copayerId, creds);
+      if (!byAccountId.has(info.id)) {
+        matches.push({ ...info, copayerId: creds.copayerId });
+      }
+    }
+
+    const restoredAccounts: LocalAccount[] = [];
+    for (const info of matches) {
+      const isMultisig = info.n > 1;
+      const creds =
+        byCopayer.get(info.copayerId) ??
+        createCredentials({
           coin: info.coin,
           mnemonic: phrase,
           isMultisig,
@@ -87,123 +152,165 @@ export function RestorePage() {
           coinType: info.coinType
         });
 
-        if (!info.coinType && info.coin === 'xec') {
-          const fallbackTypes = [
-            isMultisig ? XEC_TOKEN_AWARE_COIN_TYPE : XEC_NATIVE_COIN_TYPE,
-            XEC_RAIPAY_COIN_TYPE
-          ];
-          for (const coinType of fallbackTypes) {
-            const candidate = createCredentials({
-              coin: info.coin,
-              mnemonic: phrase,
-              isMultisig,
-              usePurpose48: isMultisig,
-              coinType
-            });
-            try {
-              const probe = await api.probeJoinWallet(info.id, {
-                name,
-                coin: info.coin,
-                xPubKey: candidate.xPubKey,
-                requestPubKey: candidate.requestPubKey
-              });
-              if (probe.copayerExists) {
-                creds = candidate;
-                break;
-              }
-            } catch {
-              // try next variant
-            }
-          }
-        }
-        byCopayer.set(creds.copayerId, creds);
-        // Merge the pinned Account in — never discard the other Accounts
-        // recovered from the same Wallet (seed).
-        if (!byAccountId.has(info.id)) {
-          matches.push({ ...info, copayerId: creds.copayerId });
-        }
+      let accountResponse;
+      try {
+        accountResponse = await api.getWallet({
+          walletId: info.id,
+          copayerId: info.copayerId,
+          requestPrivKey: creds.requestPrivKey
+        });
+      } catch {
+        const joined = await api.joinWallet(info.id, {
+          name: walletLabel,
+          coin: info.coin,
+          xPubKey: creds.xPubKey,
+          requestPubKey: creds.requestPubKey
+        });
+        accountResponse = 'wallet' in joined ? joined.wallet : joined;
       }
 
-      if (matches.length === 0) {
-        setError('No Accounts found for this seed on the server');
-        return;
-      }
+      const matchedCopayer = accountResponse.copayers?.find(c => c.id === info.copayerId);
+      const effectiveCreds = (matchedCopayer && byXpub.get(matchedCopayer.xPubKey)) || creds;
 
-      const restoredAccounts: LocalAccount[] = [];
-      for (const info of matches) {
-        const isMultisig = info.n > 1;
-        const creds =
-          byCopayer.get(info.copayerId) ??
-          createCredentials({
-            coin: info.coin,
-            mnemonic: phrase,
-            isMultisig,
-            usePurpose48: isMultisig,
-            coinType: info.coinType
-          });
-
-        let accountResponse;
-        try {
-          accountResponse = await api.getWallet({
-            walletId: info.id,
+      persistJoinRecord(info.id, [
+        effectiveCreds.xPubKey,
+        ...(accountResponse.copayers ?? []).map(c => c.xPubKey)
+      ]);
+      saveCredentials(
+        info.id,
+        JSON.stringify({
+          walletId: info.id,
+          copayerId: info.copayerId,
+          coin: info.coin,
+          m: info.m,
+          n: info.n,
+          keys: {
+            mnemonic: effectiveCreds.mnemonic,
+            xPrivKey: effectiveCreds.xPrivKey,
+            xPubKey: effectiveCreds.xPubKey,
+            requestPrivKey: effectiveCreds.requestPrivKey,
+            requestPubKey: effectiveCreds.requestPubKey,
             copayerId: info.copayerId,
-            requestPrivKey: creds.requestPrivKey
-          });
-        } catch {
-          const joined = await api.joinWallet(info.id, {
-            name,
-            coin: info.coin,
-            xPubKey: creds.xPubKey,
-            requestPubKey: creds.requestPubKey
-          });
-          accountResponse = 'wallet' in joined ? joined.wallet : joined;
-        }
-
-        const matchedCopayer = accountResponse.copayers?.find(c => c.id === info.copayerId);
-        const effectiveCreds =
-          (matchedCopayer && byXpub.get(matchedCopayer.xPubKey)) || creds;
-
-        persistJoinRecord(info.id, [
-          effectiveCreds.xPubKey,
-          ...(accountResponse.copayers ?? []).map(c => c.xPubKey)
-        ]);
-        saveCredentials(
-          info.id,
-          JSON.stringify({
-            walletId: info.id,
-            copayerId: info.copayerId,
-            coin: info.coin,
-            m: info.m,
-            n: info.n,
-            keys: {
-              mnemonic: effectiveCreds.mnemonic,
-              xPrivKey: effectiveCreds.xPrivKey,
-              xPubKey: effectiveCreds.xPubKey,
-              requestPrivKey: effectiveCreds.requestPrivKey,
-              requestPubKey: effectiveCreds.requestPubKey,
-              copayerId: info.copayerId,
-              walletPrivKey: effectiveCreds.walletPrivKey,
-              walletPubKey: effectiveCreds.walletPubKey,
-              coinType: effectiveCreds.coinType ?? info.coinType,
-              accountPath: effectiveCreds.accountPath
-            }
-          })
-        );
-        restoredAccounts.push(
-          walletFromResponse(accountResponse, info.copayerId, name, {
-            creds: effectiveCreds,
+            walletPrivKey: effectiveCreds.walletPrivKey,
+            walletPubKey: effectiveCreds.walletPubKey,
             coinType: effectiveCreds.coinType ?? info.coinType,
-            seedId: seedIdForCredentials(effectiveCreds),
-            walletName: name
-          })
-        );
-      }
+            accountPath: effectiveCreds.accountPath
+          }
+        })
+      );
+      restoredAccounts.push(
+        walletFromResponse(accountResponse, info.copayerId, walletLabel, {
+          creds: effectiveCreds,
+          coinType: effectiveCreds.coinType ?? info.coinType,
+          seedId: seedIdForCredentials(effectiveCreds),
+          walletName: walletLabel
+        })
+      );
+    }
 
-      const sorted = sortAccounts(restoredAccounts);
-      addAccounts(sorted);
-      setRestored(sorted);
+    return restoredAccounts;
+  };
+
+  const finishRestore = (accounts: LocalAccount[]) => {
+    if (accounts.length === 0) {
+      setError('No Accounts found for this seed on the server');
+      return;
+    }
+    const sorted = sortAccounts(accounts);
+    addAccounts(sorted);
+    setRestored(sorted);
+  };
+
+  const onSeedSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    setRestored(null);
+    try {
+      const accounts = await recoverSeedAccounts(mnemonic, name || 'Restored', pin);
+      finishRestore(accounts);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const onCloudPasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    setRestored(null);
+    try {
+      const { payload } = await restoreCloudBackupWithPassword({
+        handle: cloudHandle,
+        password: cloudPassword
+      });
+      const allAccounts: LocalAccount[] = [];
+      for (const seed of payload.seeds) {
+        const accounts = await recoverSeedAccounts(seed.mnemonic, seed.walletName || 'Restored');
+        allAccounts.push(...accounts);
+      }
+      setCloudPassword('');
+      finishRestore(allAccounts);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const onCloudPasskeyRestore = async () => {
+    if (!cloudHandle.trim()) {
+      setError('Enter your recovery handle first');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    setRestored(null);
+    try {
+      const { payload } = await restoreCloudBackupWithPasskey({ handle: cloudHandle });
+      const allAccounts: LocalAccount[] = [];
+      for (const seed of payload.seeds) {
+        const accounts = await recoverSeedAccounts(seed.mnemonic, seed.walletName || 'Restored');
+        allAccounts.push(...accounts);
+      }
+      finishRestore(allAccounts);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const onFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFileName(file.name);
+    setFileText(await file.text());
+    setError('');
+  };
+
+  const onFileSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!fileText) {
+      setError('Select an .abcpay.enc backup file first');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    setRestored(null);
+    try {
+      const payload = await decryptEncryptedBackupFile(fileText, filePassword);
+      const allAccounts: LocalAccount[] = [];
+      for (const seed of payload.seeds) {
+        const accounts = await recoverSeedAccounts(seed.mnemonic, seed.walletName || 'Restored');
+        allAccounts.push(...accounts);
+      }
+      setFilePassword('');
+      finishRestore(allAccounts);
+    } catch (err) {
+      setError((err as Error).message || 'Failed to decrypt backup file');
     } finally {
       setLoading(false);
     }
@@ -261,43 +368,154 @@ export function RestorePage() {
       <header className="px-4 py-4 border-b border-white/10">
         <h1 className="text-lg font-medium text-center">Restore Wallet</h1>
       </header>
-      <form onSubmit={onSubmit} className="px-4 py-6 space-y-5">
-        <p className="text-sm text-[var(--abcpay-muted)]">
-          Enter your 12-word seed phrase. A seed is a Wallet: we recover <strong>all</strong>{' '}
-          Accounts under it — XEC 1899, 899 and RaiPay 145, single-sig and multisig, plus DOGE —
-          from the migrated server database. Private keys stay on this device.
-        </p>
-        <textarea
-          value={mnemonic}
-          onChange={e => setMnemonic(e.target.value)}
-          rows={4}
-          placeholder="twelve words …"
-          className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
-        />
-        <input
-          value={name}
-          onChange={e => setName(e.target.value)}
-          placeholder="Your name"
-          className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
-        />
-        <details className="text-sm text-[var(--abcpay-muted)]">
-          <summary className="cursor-pointer">Advanced: pin a Wallet (seed) ID</summary>
-          <input
-            value={pin}
-            onChange={e => setPin(e.target.value)}
-            placeholder="Wallet (seed) ID — or a legacy account ID"
-            className="mt-3 w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 font-mono text-sm outline-none focus:border-[var(--abcpay-accent)]"
+
+      <div className="px-4 pt-5">
+        <div className="grid grid-cols-3 gap-1.5 p-1 bg-[var(--abcpay-surface)] rounded-xl">
+          {(
+            [
+              ['seed', 'Seed Phrase'],
+              ['cloud', 'Cloud Backup'],
+              ['file', 'Backup File']
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setTab(id);
+                setError('');
+              }}
+              className={`py-2 text-xs font-medium rounded-lg transition-colors ${
+                tab === id
+                  ? 'bg-[var(--abcpay-accent)] text-black'
+                  : 'text-[var(--abcpay-muted)] hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {tab === 'seed' && (
+        <form onSubmit={onSeedSubmit} className="px-4 py-6 space-y-5">
+          <p className="text-sm text-[var(--abcpay-muted)]">
+            Enter your 12-word seed phrase. A seed is a Wallet: we recover <strong>all</strong>{' '}
+            Accounts under it — XEC 1899, 899 and RaiPay 145, single-sig and multisig, plus DOGE —
+            from the server database. Private keys stay on this device.
+          </p>
+          <textarea
+            value={mnemonic}
+            onChange={e => setMnemonic(e.target.value)}
+            rows={4}
+            placeholder="twelve words …"
+            className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
           />
-        </details>
-        {error && <p className="text-red-400 text-sm">{error}</p>}
-        <button
-          type="submit"
-          disabled={loading}
-          className="w-full py-4 bg-[var(--abcpay-accent)] rounded-xl font-medium disabled:opacity-50"
-        >
-          {loading ? 'Restoring all Accounts…' : 'Restore Wallet'}
-        </button>
-      </form>
+          <input
+            value={name}
+            onChange={e => setName(e.target.value)}
+            placeholder="Your name"
+            className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
+          />
+          <details className="text-sm text-[var(--abcpay-muted)]">
+            <summary className="cursor-pointer">Advanced: pin a Wallet (seed) ID</summary>
+            <input
+              value={pin}
+              onChange={e => setPin(e.target.value)}
+              placeholder="Wallet (seed) ID — or a legacy account ID"
+              className="mt-3 w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 font-mono text-sm outline-none focus:border-[var(--abcpay-accent)]"
+            />
+          </details>
+          {error && <p className="text-red-400 text-sm">{error}</p>}
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full py-4 bg-[var(--abcpay-accent)] text-black rounded-xl font-medium disabled:opacity-50"
+          >
+            {loading ? 'Restoring all Accounts…' : 'Restore Wallet'}
+          </button>
+        </form>
+      )}
+
+      {tab === 'cloud' && (
+        <form onSubmit={onCloudPasswordSubmit} className="px-4 py-6 space-y-4">
+          <p className="text-sm text-[var(--abcpay-muted)]">
+            Fetch your zero-knowledge encrypted backup from the server and decrypt it locally with
+            your cloud backup password or enrolled passkey.
+          </p>
+          <input
+            value={cloudHandle}
+            onChange={e => setCloudHandle(e.target.value)}
+            placeholder="Recovery handle (email or label)"
+            disabled={loading}
+            className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
+          />
+          <input
+            type="password"
+            value={cloudPassword}
+            onChange={e => setCloudPassword(e.target.value)}
+            placeholder="Cloud backup password"
+            autoComplete="current-password"
+            disabled={loading}
+            className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
+          />
+          {error && <p className="text-red-400 text-sm">{error}</p>}
+          <button
+            type="submit"
+            disabled={loading || !cloudHandle || !cloudPassword}
+            className="w-full py-3.5 bg-[var(--abcpay-accent)] text-black rounded-xl font-medium disabled:opacity-50"
+          >
+            {loading ? 'Decrypting & restoring…' : 'Restore with Password'}
+          </button>
+          {isPasskeySupported() && (
+            <button
+              type="button"
+              disabled={loading || !cloudHandle}
+              onClick={() => void onCloudPasskeyRestore()}
+              className="w-full py-3.5 border border-white/15 rounded-xl font-medium text-sm text-[var(--abcpay-accent)] disabled:opacity-50"
+            >
+              Restore with Passkey
+            </button>
+          )}
+        </form>
+      )}
+
+      {tab === 'file' && (
+        <form onSubmit={onFileSubmit} className="px-4 py-6 space-y-4">
+          <p className="text-sm text-[var(--abcpay-muted)]">
+            Import a locally exported <code className="font-mono">.abcpay.enc</code> encrypted
+            backup file. Decryption happens entirely in your browser.
+          </p>
+          <label className="block p-4 bg-[var(--abcpay-surface)] rounded-xl border border-dashed border-white/20 text-center cursor-pointer hover:bg-[var(--abcpay-surface-2)]">
+            <span className="text-sm text-[var(--abcpay-accent)]">
+              {fileName || 'Choose .abcpay.enc file'}
+            </span>
+            <input
+              type="file"
+              accept=".enc,.json,application/json"
+              onChange={e => void onFileSelected(e)}
+              className="hidden"
+            />
+          </label>
+          <input
+            type="password"
+            value={filePassword}
+            onChange={e => setFilePassword(e.target.value)}
+            placeholder="Backup file password"
+            autoComplete="current-password"
+            disabled={loading}
+            className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
+          />
+          {error && <p className="text-red-400 text-sm">{error}</p>}
+          <button
+            type="submit"
+            disabled={loading || !fileText || !filePassword}
+            className="w-full py-3.5 bg-[var(--abcpay-accent)] text-black rounded-xl font-medium disabled:opacity-50"
+          >
+            {loading ? 'Decrypting & restoring…' : 'Decrypt & Restore File'}
+          </button>
+        </form>
+      )}
     </div>
   );
 }
