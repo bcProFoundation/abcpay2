@@ -440,7 +440,7 @@ export function RestorePage() {
             Import a 12-word seed phrase from AbcPay, <strong>Cashtab</strong>, RaiPay, or any
             standard BIP39 wallet. We recover all Accounts in the AbcPay database{' '}
             <strong>and</strong> scan the blockchain across every supported path (XEC 1899, 899,
-            145, DOGE 3 and Lotus XPI) — including seeds not yet in AbcPay. Private keys stay on this device.
+            145, DOGE 3 and Lotus v2) — including seeds not yet in AbcPay. Private keys stay on this device.
           </p>
           <textarea
             value={mnemonic}
