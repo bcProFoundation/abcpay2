@@ -10,7 +10,11 @@ import {
   getTokenMetadata,
   getTxHistoryForAddress,
   getUtxosForAddress,
+  isSupportedSingleSigPath,
   relativePath,
+  scanSingleSigAccountOnChain,
+  verifyDiscoverCandidateProof,
+  type OnChainAccountScanResult,
   type TokenBalance
 } from '@bcpros/abcpay-wallet-core';
 import { db } from '../db';
@@ -29,7 +33,45 @@ function chronikCfg() {
   return { xecUrls: config.chronik.xecUrls, dogeUrls: config.chronik.dogeUrls };
 }
 
+export interface DiscoverWalletCandidate {
+  coin: SupportedCoin;
+  coinType: number;
+  xPubKey: string;
+  requestPubKey: string;
+  walletPubKey: string;
+  name?: string;
+  copayerName?: string;
+  copayerSignature?: string;
+  ownershipProof: string;
+}
+
+export type OnChainScannerFn = (opts: {
+  coin: SupportedCoin;
+  xPubKey: string;
+  startReceiveIndex?: number;
+  startChangeIndex?: number;
+  receiveGapLimit?: number;
+  changeGapLimit?: number;
+  unusedChangeGapLimit?: number;
+}) => Promise<OnChainAccountScanResult>;
+
 export class WalletService {
+  private onChainScanner: OnChainScannerFn = opts =>
+    scanSingleSigAccountOnChain({
+      ...opts,
+      config: chronikCfg()
+    });
+
+  /** Override on-chain scanner in tests for deterministic discovery assertions. */
+  setOnChainScanner(scanner?: OnChainScannerFn) {
+    this.onChainScanner =
+      scanner ??
+      (opts =>
+        scanSingleSigAccountOnChain({
+          ...opts,
+          config: chronikCfg()
+        }));
+  }
   async createWallet(req: CreateWalletRequest) {
     if (!isSupportedCoin(req.coin)) {
       throw new Error('Unsupported coin');
@@ -253,8 +295,19 @@ export class WalletService {
     return [...byWallet.values()];
   }
 
-  async recoverWallets(opts: { copayerIds?: string[]; xPubKeys?: string[]; requestPubKeys?: string[] }) {
-    const byWallet = new Map<string, Awaited<ReturnType<WalletService['findWalletsByCopayerId']>>[number]>();
+  async recoverWallets(opts: {
+    copayerIds?: string[];
+    xPubKeys?: string[];
+    requestPubKeys?: string[];
+    discoverCandidates?: DiscoverWalletCandidate[];
+    includeEmptyPaths?: boolean;
+  }) {
+    type RecoveredWalletInfo = Awaited<ReturnType<WalletService['findWalletsByCopayerId']>>[number] & {
+      discoveredOnChain?: boolean;
+      importedEmpty?: boolean;
+    };
+
+    const byWallet = new Map<string, RecoveredWalletInfo>();
     for (const wallet of await this.findWalletsByCopayerIds(opts.copayerIds ?? [])) {
       byWallet.set(wallet.id, wallet);
     }
@@ -264,7 +317,251 @@ export class WalletService {
     for (const wallet of await this.findWalletsByRequestPubKeys(opts.requestPubKeys ?? [])) {
       byWallet.set(wallet.id, wallet);
     }
+
+    const rawCandidates = opts.discoverCandidates ?? [];
+    if (rawCandidates.length === 0) {
+      return [...byWallet.values()];
+    }
+
+    // Deduplicate and validate candidates against supported single-sig BIP44 paths.
+    const seenCandidateIds = new Set<string>();
+    const candidates: Array<DiscoverWalletCandidate & { copayerId: string }> = [];
+    for (const candidate of rawCandidates) {
+      if (!isSupportedCoin(candidate.coin)) {
+        throw new Error(`Unsupported coin: ${candidate.coin}`);
+      }
+      if (!isSupportedSingleSigPath(candidate.coin, candidate.coinType)) {
+        throw new Error(
+          `Unsupported single-sig path for ${candidate.coin}: coinType ${candidate.coinType}`
+        );
+      }
+      // Validate xPubKey can derive m/0/0 and verify proof-of-possession before scanning or inserting.
+      deriveWalletAddress({
+        coin: candidate.coin,
+        network: 'livenet',
+        xPubKeys: [candidate.xPubKey],
+        m: 1,
+        n: 1,
+        path: relativePath(false, 0)
+      });
+      if (!verifyDiscoverCandidateProof(candidate)) {
+        throw new Error(`Invalid ownership proof for ${candidate.coin} coinType ${candidate.coinType}`);
+      }
+      const copayerId = copayerIdFromXpub(candidate.coin, candidate.xPubKey);
+      if (seenCandidateIds.has(copayerId)) continue;
+      seenCandidateIds.add(copayerId);
+      candidates.push({ ...candidate, copayerId });
+    }
+
+    const existingSingleSigByCopayer = new Map<string, RecoveredWalletInfo>();
+    for (const w of byWallet.values()) {
+      if (w.n === 1) {
+        existingSingleSigByCopayer.set(w.copayerId, w);
+      }
+    }
+
+    // Also check DB directly for candidate xpubs/copayerIds so we never duplicate an existing wallet.
+    const candidateXpubs = candidates.map(c => c.xPubKey);
+    const existingCopayerRows =
+      candidateXpubs.length > 0
+        ? await db.select().from(copayers).where(inArray(copayers.xPubKey, candidateXpubs))
+        : [];
+    const existingXpubSet = new Set(existingCopayerRows.map(r => r.xPubKey));
+    for (const row of existingCopayerRows) {
+      if (!byWallet.has(row.walletId)) {
+        const info = await this.getJoinInfo(row.walletId);
+        if (info) {
+          const entry: RecoveredWalletInfo = { ...info, copayerId: row.copayerId };
+          byWallet.set(info.id, entry);
+          if (info.n === 1) {
+            existingSingleSigByCopayer.set(row.copayerId, entry);
+          }
+        }
+      }
+    }
+
+    // 1. Forward-scan existing DB single-sig wallets for addresses used in external wallets (e.g. Cashtab).
+    const existingCandidates = candidates.filter(c => existingSingleSigByCopayer.has(c.copayerId));
+    await Promise.all(
+      existingCandidates.map(async candidate => {
+        const existingInfo = existingSingleSigByCopayer.get(candidate.copayerId);
+        if (!existingInfo) return;
+        const [walletRow] = await db
+          .select()
+          .from(wallets)
+          .where(eq(wallets.walletId, existingInfo.id))
+          .limit(1);
+        if (!walletRow || walletRow.n !== 1) return;
+
+        const scan = await this.onChainScanner({
+          coin: candidate.coin,
+          xPubKey: candidate.xPubKey,
+          startReceiveIndex: Math.max(0, walletRow.addressIndex ?? 0),
+          startChangeIndex: Math.max(0, walletRow.changeAddressIndex ?? 0),
+          receiveGapLimit: 10,
+          changeGapLimit: 5,
+          unusedChangeGapLimit: 3
+        }).catch(() => null);
+
+        if (!scan || !scan.hasActivity) return;
+
+        const nextReceive = Math.max(walletRow.addressIndex ?? 0, scan.receiveAddressIndex);
+        const nextChange = Math.max(walletRow.changeAddressIndex ?? 0, scan.changeAddressIndex);
+        if (
+          nextReceive > (walletRow.addressIndex ?? 0) ||
+          nextChange > (walletRow.changeAddressIndex ?? 0)
+        ) {
+          await db
+            .update(wallets)
+            .set({
+              addressIndex: nextReceive,
+              changeAddressIndex: nextChange,
+              updatedAt: new Date()
+            })
+            .where(eq(wallets.walletId, walletRow.walletId));
+          await this.ensureHistoricalAddresses(walletRow.walletId);
+        }
+      })
+    );
+
+    // 2. Scan all supported single-sig paths missing from the DB on-chain via Chronik.
+    const missingCandidates = candidates.filter(
+      c => !existingSingleSigByCopayer.has(c.copayerId) && !existingXpubSet.has(c.xPubKey)
+    );
+
+    const scannedMissing = await Promise.all(
+      missingCandidates.map(async candidate => {
+        const scan = await this.onChainScanner({
+          coin: candidate.coin,
+          xPubKey: candidate.xPubKey,
+          startReceiveIndex: 0,
+          startChangeIndex: 0,
+          receiveGapLimit: 20,
+          changeGapLimit: 10,
+          unusedChangeGapLimit: 5
+        }).catch(
+          (): OnChainAccountScanResult => ({
+            hasActivity: false,
+            receiveAddressIndex: 0,
+            changeAddressIndex: 0,
+            highestUsedReceive: -1,
+            highestUsedChange: -1
+          })
+        );
+        return { candidate, scan };
+      })
+    );
+
+    const activeMissing = scannedMissing.filter(item => item.scan.hasActivity);
+    const toImport: Array<{
+      candidate: DiscoverWalletCandidate & { copayerId: string };
+      scan: OnChainAccountScanResult;
+      importedEmpty: boolean;
+    }> = [];
+
+    for (const item of activeMissing) {
+      toImport.push({ ...item, importedEmpty: false });
+    }
+
+    if (opts.includeEmptyPaths) {
+      for (const item of scannedMissing) {
+        if (!item.scan.hasActivity) {
+          toImport.push({ ...item, importedEmpty: true });
+        }
+      }
+    } else if (byWallet.size === 0 && activeMissing.length === 0) {
+      // Brand-new or empty external seed (e.g. fresh Cashtab seed not in DB and with 0 txs):
+      // import default single-sig path per coin (XEC m/44'/1899'/0' & DOGE m/44'/3'/0').
+      const defaultItems = scannedMissing.filter(
+        item => item.candidate.coinType === defaultWalletCoinType(item.candidate.coin, false)
+      );
+      const fallbackItems = defaultItems.length > 0 ? defaultItems : scannedMissing.slice(0, 1);
+      for (const item of fallbackItems) {
+        toImport.push({ ...item, importedEmpty: true });
+      }
+    }
+
+    for (const { candidate, scan, importedEmpty } of toImport) {
+      const imported = await this.importDiscoveredSingleSigWallet(candidate, scan);
+      if (imported) {
+        byWallet.set(imported.id, {
+          ...imported,
+          discoveredOnChain: scan.hasActivity,
+          importedEmpty
+        });
+      }
+    }
+
     return [...byWallet.values()];
+  }
+
+  private async importDiscoveredSingleSigWallet(
+    candidate: DiscoverWalletCandidate & { copayerId: string },
+    scan: OnChainAccountScanResult
+  ) {
+    // Idempotency guard against concurrent imports of the same copayerId.
+    const existingCopayer = await this.getCopayer(candidate.copayerId);
+    if (existingCopayer) {
+      const info = await this.getJoinInfo(existingCopayer.walletId);
+      return info ? { ...info, copayerId: existingCopayer.copayerId } : null;
+    }
+
+    const walletId = generateWalletId();
+    const chain = chainFromCoin(candidate.coin);
+    const walletName =
+      candidate.name?.trim() ||
+      `${candidate.coin.toUpperCase()} m/44'/${candidate.coinType}'/0'`;
+    const copayerName = candidate.copayerName?.trim() || walletName;
+    const addressIndex = Math.max(1, scan.receiveAddressIndex);
+    const changeAddressIndex = Math.max(0, scan.changeAddressIndex);
+
+    await db.insert(wallets).values({
+      walletId,
+      name: walletName,
+      m: 1,
+      n: 1,
+      coin: candidate.coin,
+      chain,
+      network: 'livenet',
+      addressType: 'P2PKH',
+      coinType: candidate.coinType,
+      status: 'complete',
+      pubKey: candidate.walletPubKey,
+      publicKeyRing: [{ xPubKey: candidate.xPubKey, requestPubKey: candidate.requestPubKey }],
+      singleAddress: false,
+      nativeCashAddr: true,
+      usePurpose48: false,
+      addressIndex,
+      changeAddressIndex
+    });
+
+    try {
+      await db.insert(copayers).values({
+        copayerId: candidate.copayerId,
+        walletId,
+        name: copayerName,
+        xPubKey: candidate.xPubKey,
+        requestPubKey: candidate.requestPubKey,
+        signature: candidate.copayerSignature
+      });
+      await db.insert(copayerLookup).values({
+        copayerId: candidate.copayerId,
+        walletId
+      });
+    } catch {
+      // Concurrent insert won the race — clean up orphaned wallet row and return the winner.
+      await db.delete(wallets).where(eq(wallets.walletId, walletId)).catch(() => {});
+      const winner = await this.getCopayer(candidate.copayerId);
+      if (winner) {
+        const info = await this.getJoinInfo(winner.walletId);
+        return info ? { ...info, copayerId: winner.copayerId } : null;
+      }
+      throw new Error('Failed to import discovered wallet');
+    }
+
+    await this.ensureHistoricalAddresses(walletId);
+    const info = await this.getJoinInfo(walletId);
+    return info ? { ...info, copayerId: candidate.copayerId } : null;
   }
 
   async createAddress(walletId: string, isChange: boolean) {

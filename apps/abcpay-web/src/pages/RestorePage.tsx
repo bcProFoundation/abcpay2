@@ -10,6 +10,9 @@ import {
   isValidMnemonic,
   restoreCandidatesForMnemonic,
   seedIdForCredentials,
+  signDiscoverCandidateProof,
+  signMessage,
+  singleSigRestoreCandidatesForMnemonic,
   sortAccounts,
   walletDisplayId
 } from '@bcpros/abcpay-wallet-core';
@@ -42,6 +45,7 @@ export function RestorePage() {
   const [mnemonic, setMnemonic] = useState('');
   const [pin, setPin] = useState('');
   const [name, setName] = useState('Restored');
+  const [includeEmptyPaths, setIncludeEmptyPaths] = useState(false);
 
   // Cloud backup restore state
   const [cloudHandle, setCloudHandle] = useState('');
@@ -60,7 +64,8 @@ export function RestorePage() {
   const recoverSeedAccounts = async (
     rawPhrase: string,
     walletLabel: string,
-    pinValue = ''
+    pinValue = '',
+    includeEmpty = false
   ): Promise<LocalAccount[]> => {
     const phrase = rawPhrase.trim().toLowerCase().replace(/\s+/g, ' ');
     if (!isValidMnemonic(phrase)) {
@@ -68,19 +73,35 @@ export function RestorePage() {
     }
 
     // A seed is a Wallet. Derive every Account under it (XEC 1899/899/145
-    // and DOGE 3, single-sig 44' and multisig 48') and ask the server for
-    // all migrated Accounts matching any of them — by copayer, by xpub,
-    // and by Wallet (seed) id, which alone covers every Account.
+    // and DOGE 3, single-sig 44' and multisig 48'), ask the server for all
+    // Accounts in the DB, AND scan missing supported single-sig paths on-chain
+    // so Cashtab / external BIP39 seeds and unindexed paths recover automatically.
     const candidates = restoreCandidatesForMnemonic(phrase);
+    const singleSigCandidates = singleSigRestoreCandidatesForMnemonic(phrase);
     const byCopayer = new Map(candidates.map(c => [c.copayerId, c]));
     const byXpub = new Map(candidates.map(c => [c.xPubKey, c]));
     const seedId = seedIdForCredentials(candidates[0]);
+    const label = walletLabel.trim() || 'Restored';
+
+    const discoverCandidates = singleSigCandidates.map(c => ({
+      coin: c.coin,
+      coinType: c.coinType!,
+      xPubKey: c.xPubKey,
+      requestPubKey: c.requestPubKey,
+      walletPubKey: c.walletPubKey,
+      name: label,
+      copayerName: label,
+      copayerSignature: signMessage([label, c.xPubKey, c.requestPubKey].join('|'), c.walletPrivKey),
+      ownershipProof: signDiscoverCandidateProof(c)
+    }));
 
     const recovered = (
       await api.recoverWallets({
         copayerIds: [...byCopayer.keys()],
         xPubKeys: [...byXpub.keys()],
-        requestPubKeys: [seedId]
+        requestPubKeys: [seedId],
+        discoverCandidates,
+        includeEmptyPaths: includeEmpty
       })
     ).wallets;
     const byAccountId = new Map(recovered.map(w => [w.id, w]));
@@ -228,7 +249,12 @@ export function RestorePage() {
     setError('');
     setRestored(null);
     try {
-      const accounts = await recoverSeedAccounts(mnemonic, name || 'Restored', pin);
+      const accounts = await recoverSeedAccounts(
+        mnemonic,
+        name || 'Restored',
+        pin,
+        includeEmptyPaths
+      );
       finishRestore(accounts);
     } catch (err) {
       setError((err as Error).message);
@@ -411,9 +437,10 @@ export function RestorePage() {
       {tab === 'seed' && (
         <form onSubmit={onSeedSubmit} className="px-4 py-6 space-y-5">
           <p className="text-sm text-[var(--abcpay-muted)]">
-            Enter your 12-word seed phrase. A seed is a Wallet: we recover <strong>all</strong>{' '}
-            Accounts under it — XEC 1899, 899 and RaiPay 145, single-sig and multisig, plus DOGE —
-            from the server database. Private keys stay on this device.
+            Import a 12-word seed phrase from AbcPay, <strong>Cashtab</strong>, RaiPay, or any
+            standard BIP39 wallet. We recover all Accounts in the AbcPay database{' '}
+            <strong>and</strong> scan the blockchain across every supported path (XEC 1899, 899,
+            145 and DOGE 3) — including seeds not yet in AbcPay. Private keys stay on this device.
           </p>
           <textarea
             value={mnemonic}
@@ -425,9 +452,24 @@ export function RestorePage() {
           <input
             value={name}
             onChange={e => setName(e.target.value)}
-            placeholder="Your name"
+            placeholder="Wallet name"
             className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
           />
+          <label className="flex items-start gap-2.5 text-xs text-[var(--abcpay-muted)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeEmptyPaths}
+              onChange={e => setIncludeEmptyPaths(e.target.checked)}
+              className="mt-0.5 w-4 h-4 shrink-0"
+            />
+            <span>
+              Also create empty Accounts for all supported paths (XEC{' '}
+              <code className="font-mono">m/44&apos;/1899&apos;/0&apos;</code>,{' '}
+              <code className="font-mono">899&apos;</code>,{' '}
+              <code className="font-mono">145&apos;</code> &amp; DOGE{' '}
+              <code className="font-mono">3&apos;</code>), even if unused on-chain.
+            </span>
+          </label>
           <details className="text-sm text-[var(--abcpay-muted)]">
             <summary className="cursor-pointer">Advanced: pin a Wallet (seed) ID</summary>
             <input
@@ -443,7 +485,7 @@ export function RestorePage() {
             disabled={loading}
             className="w-full py-4 bg-[var(--abcpay-accent)] text-black rounded-xl font-medium disabled:opacity-50"
           >
-            {loading ? 'Restoring all Accounts…' : 'Restore Wallet'}
+            {loading ? 'Scanning DB & blockchain…' : 'Import / Restore Wallet'}
           </button>
         </form>
       )}
