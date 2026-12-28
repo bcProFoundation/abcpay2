@@ -14,12 +14,39 @@ const MIME = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.map': 'application/json; charset=utf-8'
+};
+
+// Strict CSP modeled on Lotus Vase: no third-party scripts/connections,
+// no framing, and explicit allowlists for local PWA, QR camera, and blob token icons.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'none'",
+  "manifest-src 'self'",
+  "worker-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'self'"
+].join('; ');
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': CONTENT_SECURITY_POLICY,
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()'
 };
 
 const apiUrl = new URL(API_ORIGIN);
@@ -143,8 +170,14 @@ function handleRequest(req, res) {
         res.end('Not found');
         return;
       }
+      const ext = path.extname(filePath).toLowerCase();
+      const isHashedAsset = filePath.includes(`${path.sep}assets${path.sep}`);
       res.writeHead(200, {
-        'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream'
+        ...SECURITY_HEADERS,
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Cache-Control': isHashedAsset
+          ? 'public, max-age=31536000, immutable'
+          : 'no-store'
       });
       res.end(data);
     });
