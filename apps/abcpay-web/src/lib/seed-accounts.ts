@@ -1,4 +1,4 @@
-import { defaultWalletCoinType, type SupportedCoin } from '@bcpros/abcpay-models';
+import { defaultWalletCoinType, isMnemonicCoin, type SupportedCoin } from '@bcpros/abcpay-models';
 import {
   createCredentials,
   createCredentialsFromLotusRecovery,
@@ -35,6 +35,7 @@ async function materializeRecoveredAccounts(
   const accounts: LocalAccount[] = [];
 
   for (const info of recovered) {
+    if (!isMnemonicCoin(info.coin)) continue;
     const isMultisig = info.n > 1;
     const creds =
       byCopayer.get(info.copayerId) ??
@@ -88,9 +89,7 @@ async function materializeRecoveredAccounts(
           walletPrivKey: effectiveCreds.walletPrivKey,
           walletPubKey: effectiveCreds.walletPubKey,
           coinType: effectiveCreds.coinType ?? info.coinType,
-          accountPath: effectiveCreds.accountPath,
-          recoveryCode: effectiveCreds.recoveryCode,
-          lotusSeedHex: effectiveCreds.lotusSeedHex
+          accountPath: effectiveCreds.accountPath
         }
       })
     );
@@ -139,7 +138,7 @@ export async function importSeedAccounts(
       discoverCandidates: discoverCandidatesFor(phrase, label),
       includeEmptyPaths
     })
-  ).wallets;
+  ).wallets.filter(wallet => isMnemonicCoin(wallet.coin));
   if (recovered.length === 0) {
     throw new Error('No Accounts found for this seed');
   }
@@ -153,6 +152,9 @@ export async function enableCoinForSeed(opts: {
   walletName: string;
   copayerName?: string;
 }): Promise<LocalAccount> {
+  if (!isMnemonicCoin(opts.coin)) {
+    throw new Error('Lotus v2 wallets use a Recovery Code');
+  }
   const phrase = normalizePhrase(opts.mnemonic);
   if (!isValidMnemonic(phrase)) throw new Error('Invalid recovery phrase');
   const label = opts.walletName.trim() || 'Wallet';

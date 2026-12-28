@@ -3,7 +3,7 @@ import { generateMnemonic, mnemonicToSeedSync, validateMnemonic } from '@scure/b
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import type { SupportedCoin } from '@bcpros/abcpay-models';
-import { defaultWalletCoinType } from '@bcpros/abcpay-models';
+import { defaultWalletCoinType, isMnemonicCoin } from '@bcpros/abcpay-models';
 import { bytesToHex, hexToBytes, utf8ToBytes } from './bytes';
 import { sha256Hex } from './hash';
 import { getRootPath } from './derivation';
@@ -84,6 +84,9 @@ export function createCredentials(opts: {
   usePurpose48?: boolean;
   coinType?: number;
 }): WalletCredentials {
+  if (!isMnemonicCoin(opts.coin)) {
+    throw new Error('Lotus v2 wallets use a Recovery Code');
+  }
   const mnemonic = (opts.mnemonic ?? generateWalletMnemonic()).trim();
   if (!isValidMnemonic(mnemonic)) {
     throw new Error('Invalid mnemonic phrase');

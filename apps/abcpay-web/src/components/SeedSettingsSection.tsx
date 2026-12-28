@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { COIN_CONFIGS, supportedCoins, type SupportedCoin } from '@bcpros/abcpay-models';
+import { COIN_CONFIGS, mnemonicCoins, type SupportedCoin } from '@bcpros/abcpay-models';
 import { CoinIcon } from './ui';
 import { useWallets, type SeedWallet } from '../context/WalletContext';
 import {
@@ -144,7 +144,7 @@ export function SeedSettingsSection() {
           <p className="font-medium">Supported coins</p>
           <p className="text-xs text-[var(--abcpay-muted)] mt-1">
             Enable coins for each existing Wallet. This creates the default single-sig Account
-            for that coin under the same seed.
+            for that coin under the same seed. Lotus v2 needs its own Recovery Code wallet.
           </p>
         </div>
         {seeds.length === 0 ? (
@@ -153,7 +153,7 @@ export function SeedSettingsSection() {
           seeds.map(wallet => {
             const enabled = new Set(wallet.accounts.map(account => account.coin));
             const lotusOnly = isLotusRecoveryWallet(wallet, credentialsFor);
-            const coins = lotusOnly ? (['xpi'] as const) : supportedCoins;
+            const coins = lotusOnly ? (['xpi'] as const) : mnemonicCoins;
             return (
               <div key={wallet.id} className="space-y-2">
                 <p className="text-sm font-medium">{wallet.name}</p>

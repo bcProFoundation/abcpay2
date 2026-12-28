@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { SupportedCoin, TokenBalance, WalletResponse } from '@bcpros/abcpay-models';
-import { COIN_CONFIGS, defaultWalletCoinType } from '@bcpros/abcpay-models';
+import { COIN_CONFIGS, defaultWalletCoinType, isMnemonicCoin } from '@bcpros/abcpay-models';
 import type { WalletCredentials } from '@bcpros/abcpay-wallet-core';
 import {
   accountLabel,
@@ -247,13 +247,27 @@ const TOKEN_VISIBILITY_KEY = 'abcpay_token_visibility_v1';
 const KNOWN_TOKENS_KEY = 'abcpay_known_tokens_v1';
 const TOKENS_BY_ACCOUNT_KEY = 'abcpay_tokens_by_account_v1';
 
+/** Lotus v2 accounts are kept only when they come from a Recovery Code. */
+function isLegacyMnemonicLotusAccount(account: Pick<LocalAccount, 'id' | 'coin'>): boolean {
+  if (isMnemonicCoin(account.coin)) return false;
+  const raw = getCredentials(account.id);
+  if (!raw) return false;
+  try {
+    const stored = JSON.parse(raw) as { keys?: Partial<WalletCredentials> };
+    const keys = stored.keys;
+    return Boolean(keys && !keys.lotusSeedHex && !keys.recoveryCode);
+  } catch {
+    return false;
+  }
+}
+
 function loadWallets(): LocalAccount[] {
   try {
     const raw = localStorage.getItem(WALLETS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as LocalAccount[];
     // Migrate pre-rename records: accountId was the seed id.
-    return parsed.map(w => ({
+    return parsed.filter(w => !isLegacyMnemonicLotusAccount(w)).map(w => ({
       ...w,
       seedId: w.seedId ?? w.accountId,
       accountPath:
@@ -299,6 +313,7 @@ function accountXPrivFor(stored: {
   coin: SupportedCoin;
   keys: WalletCredentials;
 }, n: number): string | undefined {
+  if (!isMnemonicCoin(stored.coin)) return undefined;
   const variant = stored.keys as WalletCredentials & { coinType?: number };
   const candidates = Array.from(
     new Set(
@@ -515,6 +530,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const activeWallet = wallets.find(wallet => wallet.id === activeWalletId) ?? wallets[wallets.length - 1];
 
   const addWallet = useCallback((wallet: LocalAccount) => {
+    if (isLegacyMnemonicLotusAccount(wallet)) return;
     setWallets(prev =>
       prev.some(w => w.id === wallet.id)
         ? prev.map(w => (w.id === wallet.id ? { ...w, ...wallet } : w))
@@ -523,7 +539,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setActiveWalletId(wallet.id);
   }, []);
 
-  const addWallets = useCallback((incoming: LocalAccount[]) => {
+  const addWallets = useCallback((accounts: LocalAccount[]) => {
+    const incoming = accounts.filter(account => !isLegacyMnemonicLotusAccount(account));
     if (incoming.length === 0) return;
     setWallets(prev => {
       const merged = [...prev];

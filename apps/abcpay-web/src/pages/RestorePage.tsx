@@ -1,6 +1,7 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  isMnemonicCoin,
   XEC_NATIVE_COIN_TYPE,
   XEC_RAIPAY_COIN_TYPE,
   XEC_TOKEN_AWARE_COIN_TYPE
@@ -123,6 +124,9 @@ export function RestorePage() {
       }
     } else if (trimmedPin) {
       const info = await api.getJoinInfo(trimmedPin);
+      if (!isMnemonicCoin(info.coin)) {
+        throw new Error('Lotus v2 wallets use a Recovery Code');
+      }
       const isMultisig = info.n > 1;
       let creds = createCredentials({
         coin: info.coin,
@@ -169,6 +173,7 @@ export function RestorePage() {
 
     const restoredAccounts: LocalAccount[] = [];
     for (const info of matches) {
+      if (!isMnemonicCoin(info.coin)) continue;
       const isMultisig = info.n > 1;
       const creds =
         byCopayer.get(info.copayerId) ??
@@ -451,8 +456,8 @@ export function RestorePage() {
           <p className="text-sm text-[var(--abcpay-muted)]">
             Import a 12-word seed phrase from AbcPay, <strong>Cashtab</strong>, RaiPay, or any
             standard BIP39 wallet. A Lotus v2 Recovery Code or Recovery Shares restore a
-            Lotus-only wallet. Seed imports recover every supported path (XEC 1899, 899, 145,
-            DOGE 3 and Lotus v2). Private keys stay on this device.
+            Lotus-only wallet. Seed imports recover every supported path (XEC 1899, 899, 145
+            and DOGE 3). Private keys stay on this device.
           </p>
           <textarea
             value={mnemonic}

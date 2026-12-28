@@ -3,7 +3,7 @@ import {
   BitcoreLib as Bitcore
 } from '@bcpros/crypto-wallet-core';
 import type { SupportedCoin } from '@bcpros/abcpay-models';
-import { defaultWalletCoinType } from '@bcpros/abcpay-models';
+import { defaultWalletCoinType, isMnemonicCoin } from '@bcpros/abcpay-models';
 import { copayerIdFromXpub, signMessage } from '@bcpros/abcpay-wallet-core';
 import { api } from './api';
 import { persistJoinRecord } from './proposal-verify';
@@ -23,6 +23,9 @@ export interface WalletKeys {
 }
 
 export function generateKeys(coin: SupportedCoin, n: number): WalletKeys {
+  if (!isMnemonicCoin(coin)) {
+    throw new Error('Lotus v2 wallets use a Recovery Code');
+  }
   const mnemonic = new Mnemonic(Mnemonic.Words.ENGLISH);
   const xPrivKey = mnemonic.toHDPrivateKey('', 'livenet');
   const purpose = n > 1 ? 48 : 44;

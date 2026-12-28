@@ -6,6 +6,14 @@ export type SupportedChain = (typeof supportedChains)[number];
 export const supportedCoins = ['xec', 'doge', 'xpi'] as const;
 export type SupportedCoin = (typeof supportedCoins)[number];
 
+/** Coins that can be derived from a BIP39 mnemonic. Lotus v2 uses Recovery Codes only. */
+export const mnemonicCoins = ['xec', 'doge'] as const satisfies readonly SupportedCoin[];
+export type MnemonicCoin = (typeof mnemonicCoins)[number];
+
+export function isMnemonicCoin(coin: string): coin is MnemonicCoin {
+  return (mnemonicCoins as readonly string[]).includes(coin);
+}
+
 export const networkSchema = z.enum(['livenet', 'testnet']);
 export type Network = z.infer<typeof networkSchema>;
 

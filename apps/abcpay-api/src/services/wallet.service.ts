@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { CreateWalletRequest, JoinWalletRequest, SupportedCoin, TxHistoryItem } from '@bcpros/abcpay-models';
-import { defaultWalletCoinType, isSupportedCoin } from '@bcpros/abcpay-models';
+import { defaultWalletCoinType, isMnemonicCoin, isSupportedCoin } from '@bcpros/abcpay-models';
 import {
   chainFromCoin,
   copayerIdFromXpub,
@@ -358,6 +358,13 @@ export class WalletService {
       if (seenCandidateIds.has(copayerId)) continue;
       seenCandidateIds.add(copayerId);
       candidates.push({ ...candidate, copayerId });
+    }
+
+    // Mnemonic seeds never hold Lotus v2, so ignore any legacy Lotus account on them.
+    if (candidates.every(c => isMnemonicCoin(c.coin))) {
+      for (const [id, wallet] of byWallet) {
+        if (!isMnemonicCoin(wallet.coin)) byWallet.delete(id);
+      }
     }
 
     const existingSingleSigByCopayer = new Map<string, RecoveredWalletInfo>();

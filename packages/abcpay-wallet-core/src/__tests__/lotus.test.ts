@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createCredentials } from '../keys';
+import { createCredentialsFromLotusSeed } from '../lotus-recovery';
 import { deriveWalletAddress } from '../address';
 import {
   decodeLotusWalletAddress,
@@ -9,8 +9,7 @@ import {
 } from '../lotus';
 import { bytesToHex } from '../bytes';
 
-const MNEMONIC =
-  'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const LOTUS_SEED = new Uint8Array(32).fill(7);
 
 describe('Lotus v2 addresses', () => {
   it('encodes the published type-1 regtest vector for scalar 1', () => {
@@ -21,7 +20,7 @@ describe('Lotus v2 addresses', () => {
   });
 
   it('derives a mainnet xpi1 receive address from a seed', () => {
-    const creds = createCredentials({ coin: 'xpi', mnemonic: MNEMONIC, isMultisig: false });
+    const creds = createCredentialsFromLotusSeed(LOTUS_SEED);
     expect(creds.accountPath).toBe("m/44'/10605'/0'");
     const derived = deriveWalletAddress({
       coin: 'xpi',
