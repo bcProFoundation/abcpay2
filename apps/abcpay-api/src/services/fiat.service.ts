@@ -5,7 +5,8 @@ import { fiatRates } from '../db/schema';
 
 const COINGECKO_IDS: Record<SupportedCoin, string> = {
   xec: 'ecash',
-  doge: 'dogecoin'
+  doge: 'dogecoin',
+  xpi: 'lotus'
 };
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -37,7 +38,7 @@ export class FiatService {
     );
 
     if (!res.ok) {
-      const fallback: Record<SupportedCoin, number> = { xec: 0.00004, doge: 0.35 };
+      const fallback: Record<SupportedCoin, number> = { xec: 0.00004, doge: 0.35, xpi: 0 };
       return { rate: fallback[coin], fetchedOn: Date.now() };
     }
 

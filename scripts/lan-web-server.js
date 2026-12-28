@@ -30,7 +30,9 @@ const CHRONIK_CONNECT_ORIGINS = [
   'https://chronik.e.cash',
   'https://xec.paybutton.org',
   'https://chronik.pay2stay.com',
-  'https://chronik.everdoge.me'
+  'https://chronik.everdoge.me',
+  'https://mainnet.lotus.net',
+  'https://explorer.lotus.net'
 ];
 
 function extraConnectOrigins() {

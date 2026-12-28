@@ -2,6 +2,7 @@ import type { TxProposal } from '@bcpros/abcpay-models';
 import {
   assembleTxHex,
   mergeCopayerSignatures,
+  signLotusPayment,
   signTxInputs,
   unsignedTxFromProposal,
   type UnsignedInput,
@@ -51,6 +52,14 @@ export async function signAndMaybeBroadcast(
 ): Promise<TxProposal> {
   const wallet = await api.getWallet(auth);
   const verified = await verifyProposalBeforeSign({ proposal, intent, auth, wallet });
+  if (proposal.coin === 'xpi') {
+    const signedLotus = signLotusPayment(verified.verifiedTx, creds.xPrivKey, proposal.network as 'livenet' | 'testnet');
+    const signed = await api.signTxProposal(auth, proposal.id, [signedLotus.raw]);
+    rememberProposalChangeAddress(auth.walletId, proposal);
+    if (signed.status !== 'accepted') return signed;
+    return api.broadcastTxProposal(auth, signed.id, signedLotus.raw);
+  }
+
   const signatures = signTxInputs(verified.verifiedTx, creds.xPrivKey);
   const signed = await api.signTxProposal(auth, proposal.id, signatures);
   rememberProposalChangeAddress(auth.walletId, proposal);

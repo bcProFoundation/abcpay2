@@ -147,6 +147,10 @@ export class ChainWatcher {
     if (!target || target.addresses.length === 0) {
       return { watched: 0, chain: target?.chain };
     }
+    // Lotus v2 Chronik uses a different WebSocket protocol; the UI falls back to polling.
+    if (target.chain === 'XPI') {
+      return { watched: 0, chain: target.chain };
+    }
 
     const state = this.chains.get(target.chain) ?? this.createChainState(target.chain);
     try {

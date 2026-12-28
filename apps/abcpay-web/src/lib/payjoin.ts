@@ -163,7 +163,7 @@ export async function startPayjoinSend(opts: {
           inputTokens.set(
             outpointKey(input.txid, input.vout),
             await senderTokenStatus(
-              proposal.coin,
+              proposal.coin === 'doge' ? 'doge' : 'xec',
               input.txid,
               input.vout,
               scriptHex,

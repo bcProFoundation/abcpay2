@@ -7,6 +7,7 @@ import { relativePath } from './keys';
 export interface ChronikConfig {
   xecUrls: string[];
   dogeUrls: string[];
+  xpiUrls?: string[];
 }
 
 export const DEFAULT_CHRONIK: ChronikConfig = {
@@ -15,7 +16,8 @@ export const DEFAULT_CHRONIK: ChronikConfig = {
     'https://xec.paybutton.org',
     'https://chronik.pay2stay.com/xec'
   ],
-  dogeUrls: ['https://chronik.pay2stay.com/doge', 'https://chronik.everdoge.me/doge']
+  dogeUrls: ['https://chronik.pay2stay.com/doge', 'https://chronik.everdoge.me/doge'],
+  xpiUrls: ['https://explorer.lotus.net', 'https://mainnet.lotus.net']
 };
 
 const clients = new Map<SupportedChain, ChronikClient>();
@@ -24,18 +26,31 @@ export function getChronikClient(chain: SupportedChain, config: ChronikConfig = 
   const existing = clients.get(chain);
   if (existing) return existing;
 
-  const urls = chain === 'XEC' ? config.xecUrls : config.dogeUrls;
+  const urls =
+    chain === 'XEC'
+      ? config.xecUrls
+      : chain === 'DOGE'
+        ? config.dogeUrls
+        : (config.xpiUrls ?? DEFAULT_CHRONIK.xpiUrls ?? ['https://explorer.lotus.net']);
   const client = new ChronikClient(urls);
   clients.set(chain, client);
   return client;
 }
 
 export function chainFromCoin(coin: SupportedCoin): SupportedChain {
-  return coin === 'xec' ? 'XEC' : 'DOGE';
+  if (coin === 'xec') return 'XEC';
+  if (coin === 'doge') return 'DOGE';
+  return 'XPI';
 }
 
 export function coinFromChain(chain: SupportedChain): SupportedCoin {
-  return chain === 'XEC' ? 'xec' : 'doge';
+  if (chain === 'XEC') return 'xec';
+  if (chain === 'DOGE') return 'doge';
+  return 'xpi';
+}
+
+function lotusUrls(config?: ChronikConfig): string[] {
+  return (config ?? DEFAULT_CHRONIK).xpiUrls ?? DEFAULT_CHRONIK.xpiUrls ?? ['https://explorer.lotus.net'];
 }
 
 export interface ChronikWsHandlers {
@@ -221,7 +236,7 @@ export function summarizeUtxos(utxos: ScriptUtxo[]): AddressBalances {
 }
 
 function scriptEndpoint(chain: SupportedChain, address: string, config?: ChronikConfig) {
-  const coin: SupportedCoin = chain === 'XEC' ? 'xec' : 'doge';
+  const coin = coinFromChain(chain);
   const decoded = decodeAddress(coin, address);
   return getChronikClient(chain, config).script(decoded.type, decoded.hashHex);
 }
@@ -231,8 +246,12 @@ export async function getUtxosForAddress(
   address: string,
   config?: ChronikConfig
 ): Promise<ScriptUtxo[]> {
+  if (chain === 'XPI') {
+    const { getLotusUtxosForAddress } = await import('./lotus');
+    return getLotusUtxosForAddress(address, lotusUrls(config));
+  }
   const utxos = await scriptEndpoint(chain, address, config).utxos();
-  const coin: SupportedCoin = chain === 'XEC' ? 'xec' : 'doge';
+  const coin = coinFromChain(chain);
   const scriptPubKey = scriptPubKeyHexFromAddress(coin, address);
 
   return utxos.utxos.map(utxo => ({
@@ -309,6 +328,10 @@ export async function broadcastTx(
   rawTxHex: string,
   config?: ChronikConfig
 ): Promise<string> {
+  if (chain === 'XPI') {
+    const { broadcastLotusTx } = await import('./lotus');
+    return broadcastLotusTx(rawTxHex, lotusUrls(config));
+  }
   const chronik = getChronikClient(chain, config);
   const result = await chronik.broadcastTx(rawTxHex);
   return result.txid;
@@ -319,8 +342,12 @@ export async function getTxHistoryForAddress(
   address: string,
   config?: ChronikConfig
 ): Promise<TxHistoryItem[]> {
+  if (chain === 'XPI') {
+    const { getLotusTxHistoryForAddress } = await import('./lotus');
+    return getLotusTxHistoryForAddress(address, lotusUrls(config));
+  }
   const history = await scriptEndpoint(chain, address, config).history(0, 50);
-  const coin: SupportedCoin = chain === 'XEC' ? 'xec' : 'doge';
+  const coin = coinFromChain(chain);
   const scriptHex = scriptPubKeyHexFromAddress(coin, address).toLowerCase();
 
   return history.txs.map(tx => {
@@ -350,6 +377,7 @@ export async function getTxHistoryForAddress(
 
 export async function getFeeEstimate(chain: SupportedChain): Promise<number> {
   if (chain === 'XEC') return 2000;
+  if (chain === 'XPI') return 40_000;
   return 100_000_000;
 }
 
@@ -362,6 +390,10 @@ export async function hasAddressActivity(
   address: string,
   config?: ChronikConfig
 ): Promise<boolean> {
+  if (chain === 'XPI') {
+    const { hasLotusAddressActivity } = await import('./lotus');
+    return hasLotusAddressActivity(address, lotusUrls(config));
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const history = await scriptEndpoint(chain, address, config).history(0, 1);

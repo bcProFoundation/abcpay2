@@ -69,6 +69,12 @@ export function restoreAccountDescriptors(): AccountDescriptor[] {
       accountPath: `m/${isMultisig ? 48 : 44}'/${COIN_CONFIGS.doge.bip44CoinType}'/0'`
     });
   }
+  out.push({
+    coin: 'xpi',
+    coinType: COIN_CONFIGS.xpi.bip44CoinType,
+    isMultisig: false,
+    accountPath: `m/44'/${COIN_CONFIGS.xpi.bip44CoinType}'/0'`
+  });
   return out;
 }
 
@@ -200,7 +206,7 @@ export function accountPathFor(opts: {
 }): string {
   const coinType =
     opts.coinType ??
-    (opts.coin === 'xec' ? XEC_TOKEN_AWARE_COIN_TYPE : COIN_CONFIGS.doge.bip44CoinType);
+    (opts.coin === 'xec' ? XEC_TOKEN_AWARE_COIN_TYPE : COIN_CONFIGS[opts.coin].bip44CoinType);
   const multisig = opts.isMultisig ?? ((opts.n ?? 1) > 1);
   return `m/${multisig ? 48 : 44}'/${coinType}'/${opts.account ?? 0}'`;
 }
@@ -226,7 +232,7 @@ export function compareAccounts(
   a: { coin: SupportedCoin; coinType?: number; m: number; n: number },
   b: { coin: SupportedCoin; coinType?: number; m: number; n: number }
 ): number {
-  const coinOrder = (coin: SupportedCoin) => (coin === 'xec' ? 0 : 1);
+  const coinOrder = (coin: SupportedCoin) => (coin === 'xec' ? 0 : coin === 'xpi' ? 1 : 2);
   const coinTypeOrder = (coin: SupportedCoin, coinType?: number) => {
     if (coin !== 'xec') return 0;
     const idx = XEC_RESTORE_COIN_TYPES.indexOf(coinType ?? XEC_TOKEN_AWARE_COIN_TYPE);

@@ -6,7 +6,7 @@ import { useWallets } from '../context/WalletContext';
 
 function parsePayload(
   raw: string
-): { kind: 'address' | 'wallet'; value: string; amount?: string; coin?: 'xec' | 'doge' } | null {
+): { kind: 'address' | 'wallet'; value: string; amount?: string; coin?: 'xec' | 'doge' | 'xpi' } | null {
   const text = raw.trim();
   if (/^[a-f0-9]{32}$/i.test(text)) return { kind: 'wallet', value: text };
 
@@ -21,9 +21,13 @@ function parsePayload(
     if (validateAddress('doge', hostAndPath) || text.startsWith('dogecoin:')) {
       return { kind: 'address', value: hostAndPath, amount, coin: 'doge' };
     }
+    if (validateAddress('xpi', address) || text.startsWith('xpi:') || text.startsWith('xpi1')) {
+      return { kind: 'address', value: address.replace(/^xpi:/i, ''), amount, coin: 'xpi' };
+    }
   } catch {
     if (validateAddress('xec', text)) return { kind: 'address', value: text, coin: 'xec' };
     if (validateAddress('doge', text)) return { kind: 'address', value: text, coin: 'doge' };
+    if (validateAddress('xpi', text)) return { kind: 'address', value: text, coin: 'xpi' };
   }
   return null;
 }

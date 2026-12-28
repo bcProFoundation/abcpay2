@@ -9,7 +9,9 @@ import {
   defaultFeePerKb,
   deriveWalletAddress,
   dustThreshold,
+  estimateLotusFeeAtoms,
   estimateTxSize,
+  getLotusFeeQuote,
   getTokenMetadata,
   minRelayFeePerKb,
   planTokenSend,
@@ -155,10 +157,14 @@ export class TxProposalService {
     }
 
     let amount = proposal.outputs.reduce((sum, o) => sum + o.amount, 0);
+    const coin = wallet.coin as SupportedCoin;
     const feePerKb = Math.max(
-      minRelayFeePerKb(wallet.coin as SupportedCoin),
-      proposal.feePerKb ?? defaultFeePerKb(wallet.coin as SupportedCoin)
+      minRelayFeePerKb(coin),
+      proposal.feePerKb ?? defaultFeePerKb(coin)
     );
+    if (coin === 'xpi' && proposal.tokenId) {
+      throw new Error('Lotus token sends are not supported yet');
+    }
     const walletCopayers = await db.select().from(copayers).where(eq(copayers.walletId, walletId));
 
     if (proposal.tokenId) {
@@ -187,6 +193,14 @@ export class TxProposalService {
       proposal.outputs[0].amount = max.amount;
       inputs = await this.deriveProposalInputs(wallet, walletCopayers, max.inputs);
       changeAddress = undefined;
+      if (coin === 'xpi' && inputs.length > 0) {
+        const quote = await getLotusFeeQuote(config.chronik.xpiUrls);
+        const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
+        fee = estimateLotusFeeAtoms(inputs.length, 1, quote.atomsPerKcu);
+        amount = totalIn - fee;
+        if (amount < dustThreshold('xpi')) throw new Error('Insufficient funds');
+        proposal.outputs[0].amount = amount;
+      }
     } else if (!inputs || inputs.length === 0) {
       const utxos = await walletService.getUtxos(walletId);
       const selected = selectUtxos({
@@ -200,7 +214,24 @@ export class TxProposalService {
       });
       fee = selected.fee;
       inputs = await this.deriveProposalInputs(wallet, walletCopayers, selected.inputs);
-      if (selected.change > 0) {
+      if (coin === 'xpi') {
+        const quote = await getLotusFeeQuote(config.chronik.xpiUrls);
+        const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
+        fee = estimateLotusFeeAtoms(
+          inputs.length,
+          proposal.outputs.length + (selected.change > 0 ? 1 : 0),
+          quote.atomsPerKcu
+        );
+        const change = totalIn - amount - fee;
+        if (change < 0) throw new Error('Insufficient funds');
+        if (change < dustThreshold('xpi')) {
+          fee = totalIn - amount;
+          changeAddress = undefined;
+        } else if (!changeAddress) {
+          const created = await walletService.createAddress(walletId, true);
+          changeAddress = { address: created.address, path: created.path };
+        }
+      } else if (selected.change > 0) {
         const change = await walletService.createAddress(walletId, true);
         changeAddress = { address: change.address, path: change.path };
       }
@@ -225,8 +256,13 @@ export class TxProposalService {
         };
       });
       const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
-      const size = estimateTxSize(inputs.length, proposal.outputs.length + 1, wallet.n, wallet.m);
-      fee = Math.max(1, Math.ceil((size * feePerKb) / 1000));
+      if (coin === 'xpi') {
+        const quote = await getLotusFeeQuote(config.chronik.xpiUrls);
+        fee = estimateLotusFeeAtoms(inputs.length, proposal.outputs.length + 1, quote.atomsPerKcu);
+      } else {
+        const size = estimateTxSize(inputs.length, proposal.outputs.length + 1, wallet.n, wallet.m);
+        fee = Math.max(1, Math.ceil((size * feePerKb) / 1000));
+      }
       const dust = dustThreshold(wallet.coin as SupportedCoin);
       const change = totalIn - amount - fee;
       if (change < 0) throw new Error('Insufficient funds');
@@ -428,7 +464,8 @@ export class TxProposalService {
     try {
       txid = await broadcastTx(chain, raw, {
         xecUrls: config.chronik.xecUrls,
-        dogeUrls: config.chronik.dogeUrls
+        dogeUrls: config.chronik.dogeUrls,
+        xpiUrls: config.chronik.xpiUrls
       });
     } catch (err) {
       const [copayer] = await db.select().from(copayers).where(eq(copayers.copayerId, copayerId)).limit(1);
@@ -483,7 +520,8 @@ export class TxProposalService {
     const chain = chainFromCoin(coin);
     const txid = await broadcastTx(chain, raw, {
       xecUrls: config.chronik.xecUrls,
-      dogeUrls: config.chronik.dogeUrls
+      dogeUrls: config.chronik.dogeUrls,
+      xpiUrls: config.chronik.xpiUrls
     });
     return { txid };
   }

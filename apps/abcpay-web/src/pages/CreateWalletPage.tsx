@@ -135,7 +135,7 @@ export function CreateWalletPage() {
             name="coin"
             control={control}
             render={({ field }) => (
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 {supportedCoins.map(c => {
                   const config = COIN_CONFIGS[c];
                   return (

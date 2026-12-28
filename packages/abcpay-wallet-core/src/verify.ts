@@ -464,26 +464,41 @@ export function verifyProposal(opts: {
     return fail('R5', `fee must be positive, got ${fee}`);
   }
   const minRelay = minRelayFeePerKb(coin);
-  const feeFloorSat = ceilDiv(estimatedSize * minRelay, 1000);
-  if (fee < feeFloorSat) {
-    return fail('R5', `fee ${fee} is below the relay floor ${feeFloorSat}`);
-  }
   const feePerKbUsed = intent.feePerKb ?? proposal.feePerKb;
   const multiplier = intent.feeMultiplier ?? 1.5;
-  const feeTargetSat = ceilDiv(estimatedSize * feePerKbUsed, 1000);
-  const feeCapSat = intent.feeCapSat ?? ceilDiv(estimatedSize * feePerKbUsed * multiplier, 1000);
-  if (fee > feeCapSat) {
-    return fail('R5', `fee ${fee} exceeds the fee cap ${feeCapSat}`);
-  }
-  if (chain.feePerKbBand) {
-    if (proposal.feePerKb < chain.feePerKbBand.min || proposal.feePerKb > chain.feePerKbBand.max) {
-      return fail(
-        'R12',
-        `feePerKb ${proposal.feePerKb} is outside the requested level band ${chain.feePerKbBand.min}-${chain.feePerKbBand.max}`
-      );
+  let feeTargetSat: number;
+  let feeCapSat: number;
+  if (coin === 'xpi') {
+    // Lotus fees are cost-unit quotes, not Bitcoin sat/kB. Keep a floor and a wide cap.
+    const feeFloorSat = 10_000;
+    if (fee < feeFloorSat) {
+      return fail('R5', `fee ${fee} is below the Lotus relay floor ${feeFloorSat}`);
     }
-  } else if (proposal.feePerKb < minRelay) {
-    return fail('R12', `feePerKb ${proposal.feePerKb} is below the minimum relay rate ${minRelay}`);
+    feeTargetSat = Math.max(fee, proposal.fee);
+    feeCapSat = intent.feeCapSat ?? Math.max(fee * 4, 250_000);
+    if (fee > feeCapSat) {
+      return fail('R5', `fee ${fee} exceeds the fee cap ${feeCapSat}`);
+    }
+  } else {
+    const feeFloorSat = ceilDiv(estimatedSize * minRelay, 1000);
+    if (fee < feeFloorSat) {
+      return fail('R5', `fee ${fee} is below the relay floor ${feeFloorSat}`);
+    }
+    feeTargetSat = ceilDiv(estimatedSize * feePerKbUsed, 1000);
+    feeCapSat = intent.feeCapSat ?? ceilDiv(estimatedSize * feePerKbUsed * multiplier, 1000);
+    if (fee > feeCapSat) {
+      return fail('R5', `fee ${fee} exceeds the fee cap ${feeCapSat}`);
+    }
+    if (chain.feePerKbBand) {
+      if (proposal.feePerKb < chain.feePerKbBand.min || proposal.feePerKb > chain.feePerKbBand.max) {
+        return fail(
+          'R12',
+          `feePerKb ${proposal.feePerKb} is outside the requested level band ${chain.feePerKbBand.min}-${chain.feePerKbBand.max}`
+        );
+      }
+    } else if (proposal.feePerKb < minRelay) {
+      return fail('R12', `feePerKb ${proposal.feePerKb} is below the minimum relay rate ${minRelay}`);
+    }
   }
 
   if (isTokenSend) {

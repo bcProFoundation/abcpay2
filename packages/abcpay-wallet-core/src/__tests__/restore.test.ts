@@ -52,18 +52,19 @@ describe('one seed = one Wallet, derivations are Accounts', () => {
       "xec:m/48'/899'/0'",
       "xec:m/48'/145'/0'",
       "doge:m/44'/3'/0'",
-      "doge:m/48'/3'/0'"
+      "doge:m/48'/3'/0'",
+      "xpi:m/44'/10605'/0'"
     ]);
     expect(descriptors).toContainEqual(
       expect.objectContaining({ coin: 'xec', coinType: 145, isMultisig: true })
     );
   });
 
-  it('derives 8 unique candidates from one seed, all sharing one Wallet (seed) id', () => {
+  it('derives 9 unique candidates from one seed, all sharing one Wallet (seed) id', () => {
     const candidates = restoreCandidatesForMnemonic(MNEMONIC);
-    expect(candidates).toHaveLength(8);
-    expect(new Set(candidates.map(c => c.copayerId)).size).toBe(8);
-    expect(new Set(candidates.map(c => c.xPubKey)).size).toBe(8);
+    expect(candidates).toHaveLength(9);
+    expect(new Set(candidates.map(c => c.copayerId)).size).toBe(9);
+    expect(new Set(candidates.map(c => c.xPubKey)).size).toBe(9);
     // Wallet identity: request key at m/1'/0 is variant-independent.
     expect(new Set(candidates.map(c => seedIdForCredentials(c))).size).toBe(1);
     expect(walletDisplayId(seedIdForCredentials(candidates[0]))).toMatch(/^Wallet · [0-9a-f]{8}…$/);
@@ -189,6 +190,7 @@ describe('one seed = one Wallet, derivations are Accounts', () => {
     expect(isSupportedSingleSigPath('xec', 899)).toBe(true);
     expect(isSupportedSingleSigPath('xec', 145)).toBe(true);
     expect(isSupportedSingleSigPath('doge', 3)).toBe(true);
+    expect(isSupportedSingleSigPath('xpi', 10605)).toBe(true);
     expect(isSupportedSingleSigPath('xec', 0)).toBe(false);
     expect(isSupportedSingleSigPath('doge', 1899)).toBe(false);
 
@@ -197,7 +199,8 @@ describe('one seed = one Wallet, derivations are Accounts', () => {
       "xec:m/44'/1899'/0'",
       "xec:m/44'/899'/0'",
       "xec:m/44'/145'/0'",
-      "doge:m/44'/3'/0'"
+      "doge:m/44'/3'/0'",
+      "xpi:m/44'/10605'/0'"
     ]);
   });
 

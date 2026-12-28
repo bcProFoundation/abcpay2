@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Lotus">
+  <circle cx="32" cy="32" r="32" fill="#5B3FD6"/>
+  <path fill="#F4F0FF" d="M32 12c4 8 4 14 0 20-4-6-4-12 0-20zm0 40c-4-8-4-14 0-20 4 6 4 12 0 20zM12 32c8-4 14-4 20 0-6 4-12 4-20 0zm40 0c-8 4-14 4-20 0 6-4 12-4 20 0z"/>
+  <circle cx="32" cy="32" r="5" fill="#F4F0FF"/>
+</svg>

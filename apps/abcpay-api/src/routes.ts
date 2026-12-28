@@ -47,14 +47,14 @@ export function createApp() {
     return c.json({ code: 'BAD_REQUEST', message: (err as Error).message }, 400);
   };
 
-  app.get('/health', c => c.json({ status: 'ok', version: '0.2.0', coins: ['xec', 'doge'] }));
+  app.get('/health', c => c.json({ status: 'ok', version: '0.2.0', coins: ['xec', 'doge', 'xpi'] }));
 
   app.get('/v5/node-info', c =>
     c.json(
       {
         name: 'cws',
         version: '0.3.0',
-        chain: ['XEC', 'DOGE'],
+        chain: ['XEC', 'DOGE', 'XPI'],
         features: {
           notifications: true,
           psbt: true,
@@ -126,7 +126,7 @@ export function createApp() {
   });
 
   const discoverCandidateSchema = z.object({
-    coin: z.enum(['xec', 'doge']),
+    coin: z.enum(['xec', 'doge', 'xpi']),
     coinType: z.number().int(),
     xPubKey: z.string().min(40).max(200),
     requestPubKey: z.string().regex(/^(02|03)[0-9a-fA-F]{64}$/),
@@ -632,6 +632,9 @@ export function createApp() {
       if (c.get('walletId') && proposal.walletId !== c.get('walletId')) {
         return c.json({ code: 'FORBIDDEN', message: 'Proposal belongs to another wallet' }, 403);
       }
+      if (proposal.coin === 'xpi') {
+        return c.json({ code: 'BAD_REQUEST', message: 'PSBT is not supported for Lotus v2' }, 400);
+      }
       return c.json(await psbtService.finalize(c.req.param('id'), proposal.coin as 'xec' | 'doge'));
     } catch (err) {
       return proposalError(c, err);
@@ -887,7 +890,7 @@ export function createApp() {
   });
 
   const handleFeeLevels = async (c: { req: { query: (k: string) => string | undefined }; json: (body: unknown) => Response }) => {
-    const coin = (c.req.query('coin') ?? 'xec') as 'xec' | 'doge';
+    const coin = (c.req.query('coin') ?? 'xec') as 'xec' | 'doge' | 'xpi';
     const feePerKb = await getFeeEstimate(chainFromCoin(coin));
     return c.json([
       { level: 'urgent', feePerKb: feePerKb * 2, nbBlocks: 1 },
@@ -903,7 +906,7 @@ export function createApp() {
 
   app.get('/v3/fiatrates/:code/', async c => {
     const code = c.req.param('code');
-    const coin = (c.req.query('coin') ?? code) as 'xec' | 'doge';
+    const coin = (c.req.query('coin') ?? code) as 'xec' | 'doge' | 'xpi';
     const rate = await fiatService.getRate(coin, 'usd');
     return c.json(rate);
   });

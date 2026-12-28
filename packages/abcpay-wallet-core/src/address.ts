@@ -3,6 +3,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { decodeCashAddress, encodeCashAddress, isValidCashAddress } from 'ecashaddrjs';
 import type { AddressType, Network, SupportedCoin } from '@bcpros/abcpay-models';
 import { COIN_CONFIGS } from '@bcpros/abcpay-models';
+import { decodeLotusWalletAddress, deriveLotusAddressFromXpub } from './lotus';
 import { bytesToHex, hexToBytes } from './bytes';
 import { hash160 } from './hash';
 import { compactPublicKey, derivePublicKey } from './keys';
@@ -49,6 +50,9 @@ export function encodeHashAddress(
     const prefix = COIN_CONFIGS.xec.protocolPrefix[network];
     return encodeCashAddress(prefix, type, bytesToHex(hash));
   }
+  if (coin === 'xpi') {
+    throw new Error('Lotus addresses are derived from public keys, not hash160');
+  }
 
   const version = DOGE_VERSIONS[network][type];
   const payload = new Uint8Array(21);
@@ -71,6 +75,17 @@ function decodeXecAddress(address: string) {
 }
 
 export function decodeAddress(coin: SupportedCoin, address: string): DecodedAddress {
+  if (coin === 'xpi') {
+    const decoded = decodeLotusWalletAddress(address);
+    const hash = hexToBytes(decoded.rootHex);
+    return {
+      coin,
+      type: 'p2pkh',
+      hash,
+      hashHex: decoded.rootHex,
+      prefix: decoded.address.slice(0, decoded.address.indexOf('1'))
+    };
+  }
   if (coin === 'xec') {
     const decoded = decodeXecAddress(address);
     const type = decoded.type.toLowerCase() as 'p2pkh' | 'p2sh';
@@ -112,6 +127,7 @@ export function validateAddress(coin: SupportedCoin, address: string): boolean {
 
 export function scriptPubKeyFromAddress(coin: SupportedCoin, address: string): Uint8Array {
   const decoded = decodeAddress(coin, address);
+  if (coin === 'xpi') return decoded.hash;
   return decoded.type === 'p2pkh' ? p2pkhScript(decoded.hash) : p2shScript(decoded.hash);
 }
 
@@ -139,6 +155,24 @@ export function deriveWalletAddress(opts: {
   const publicKeys = opts.xPubKeys.map(xpub => derivePublicKey(xpub, opts.path));
   const sortedPublicKeys = sortPublicKeys(publicKeys);
   const network = opts.network ?? 'livenet';
+
+  if (opts.coin === 'xpi') {
+    if (opts.n !== 1 || opts.m !== 1) {
+      throw new Error('Lotus v2 wallets are single-sig only');
+    }
+    const derived = deriveLotusAddressFromXpub({
+      xPubKey: opts.xPubKeys[0]!,
+      path: opts.path,
+      network
+    });
+    return {
+      address: derived.address,
+      path: opts.path,
+      publicKeys,
+      type: 'P2PKH',
+      scriptPubKey: derived.rootHex
+    };
+  }
 
   if (opts.n === 1) {
     const address = encodeP2pkhAddress(opts.coin, publicKeys[0], network);

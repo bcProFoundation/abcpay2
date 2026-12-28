@@ -339,7 +339,8 @@ describe('POST /v1/wallets/recover/ with on-chain Cashtab & supported-path disco
     const json = await res.json();
     expect(json.wallets.map((w: { coin: string; coinType: number }) => `${w.coin}:${w.coinType}`)).toEqual([
       'xec:1899',
-      'doge:3'
+      'doge:3',
+      'xpi:10605'
     ]);
   });
 
@@ -466,7 +467,7 @@ describe('POST /v1/wallets/recover/ with on-chain Cashtab & supported-path disco
     const paths = json.wallets
       .map((w: { coin: string; coinType: number }) => `${w.coin}:${w.coinType}`)
       .sort();
-    expect(paths).toEqual(['doge:3', 'xec:145', 'xec:1899', 'xec:899']);
+    expect(paths).toEqual(['doge:3', 'xec:145', 'xec:1899', 'xec:899', 'xpi:10605']);
   });
 
   it('rejects unsupported single-sig coinType with 400', async () => {
