@@ -27,7 +27,10 @@ import {
   clearLegacyPlaintextCredentials,
   clearUnlockedCredentialsStore,
   getAllCredentialsSnapshot,
-  setUnlockedCredentialsStore
+  loadLegacyPlaintextCredentials,
+  replaceUnlockedCredentialsCache,
+  setUnlockedCredentialsStore,
+  type CredentialMutation
 } from './credentials-store';
 import { assertPasskeyPrf, enrollPasskeyPrf, localVaultPrfSalt } from './passkey';
 
@@ -39,6 +42,7 @@ const DEFAULT_AUTO_LOCK_MINUTES = 15;
 export interface LocalVaultRecord {
   version: 1;
   vaultId: string;
+  revision?: number;
   keyEnvelope: BackupEnvelope;
   dataNonce: string;
   dataCiphertext: string;
@@ -66,6 +70,7 @@ export interface EncryptedBackupFileFormat {
 }
 
 interface UnlockedVaultMemory {
+  sessionId: number;
   vaultId: string;
   vaultDataKey: Uint8Array;
   keyEnvelopeDek: Uint8Array;
@@ -73,7 +78,17 @@ interface UnlockedVaultMemory {
 }
 
 let unlockedMemory: UnlockedVaultMemory | null = null;
+let vaultSessionSeq = 0;
 let fallbackLockQueue: Promise<unknown> = Promise.resolve();
+const pendingVaultWrites = new Set<Promise<void>>();
+
+function trackWrite(promise: Promise<void>): Promise<void> {
+  pendingVaultWrites.add(promise);
+  void promise.finally(() => {
+    pendingVaultWrites.delete(promise);
+  });
+  return promise;
+}
 
 function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
   if (typeof navigator !== 'undefined' && navigator.locks?.request) {
@@ -102,14 +117,32 @@ function localVaultDataAad(vaultId: string): Uint8Array {
   return utf8ToBytes(JSON.stringify(['abcpay-local-vault-data', 1, vaultId]));
 }
 
+function validateLocalVaultRecord(raw: unknown): LocalVaultRecord {
+  const parsed = raw as LocalVaultRecord | null;
+  if (
+    !parsed ||
+    parsed.version !== 1 ||
+    typeof parsed.vaultId !== 'string' ||
+    !parsed.vaultId ||
+    typeof parsed.dataNonce !== 'string' ||
+    !parsed.dataNonce ||
+    typeof parsed.dataCiphertext !== 'string' ||
+    !parsed.dataCiphertext ||
+    typeof parsed.autoLockMinutes !== 'number' ||
+    !Number.isFinite(parsed.autoLockMinutes) ||
+    !parsed.keyEnvelope
+  ) {
+    throw new Error('Vault record failed schema validation');
+  }
+  backupEnvelopeSchema.parse(parsed.keyEnvelope);
+  return parsed;
+}
+
 export function loadLocalVaultRecord(): LocalVaultRecord | null {
   try {
     const raw = localStorage.getItem(VAULT_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as LocalVaultRecord;
-    if (parsed?.version !== 1 || !parsed.vaultId || !parsed.keyEnvelope) return null;
-    backupEnvelopeSchema.parse(parsed.keyEnvelope);
-    return parsed;
+    return validateLocalVaultRecord(JSON.parse(raw));
   } catch {
     return null;
   }
@@ -124,11 +157,15 @@ export function isVaultUnlocked(): boolean {
 }
 
 export function getVaultAutoLockMinutes(): number {
-  return unlockedMemory?.record.autoLockMinutes ?? loadLocalVaultRecord()?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
+  return (
+    loadLocalVaultRecord()?.autoLockMinutes ??
+    unlockedMemory?.record.autoLockMinutes ??
+    DEFAULT_AUTO_LOCK_MINUTES
+  );
 }
 
 export function getEnrolledVaultPasskeys(): Array<{ credentialId: string; label: string }> {
-  const record = unlockedMemory?.record ?? loadLocalVaultRecord();
+  const record = loadLocalVaultRecord() ?? unlockedMemory?.record;
   if (!record) return [];
   return record.keyEnvelope.wraps
     .filter(w => w.kind === 'webauthn-prf' && w.credentialId)
@@ -156,7 +193,11 @@ function archiveExistingVault(existingRaw: string | null): void {
 }
 
 function commitVaultRecord(record: LocalVaultRecord, archivePrevious: boolean): void {
+  // Validate against the exact loader contract before mutating storage or archiving.
+  validateLocalVaultRecord(record);
   const serialized = JSON.stringify(record);
+  validateLocalVaultRecord(JSON.parse(serialized));
+
   const existingRaw = localStorage.getItem(VAULT_STORAGE_KEY);
   if (archivePrevious && existingRaw) {
     archiveExistingVault(existingRaw);
@@ -166,6 +207,7 @@ function commitVaultRecord(record: LocalVaultRecord, archivePrevious: boolean): 
   if (readback !== serialized) {
     throw new Error('Vault persistence readback check failed');
   }
+  validateLocalVaultRecord(JSON.parse(readback));
 }
 
 async function encryptCredentialsPayload(
@@ -177,7 +219,6 @@ async function encryptCredentialsPayload(
   const aad = localVaultDataAad(vaultId);
   try {
     const { nonce, ciphertext } = await aesGcmEncryptRaw(vaultDataKey, plaintext, aad);
-    // Mandatory readback verification before committing.
     const verified = await aesGcmDecryptRaw(vaultDataKey, nonce, ciphertext, aad);
     try {
       if (!equalBytes(verified, plaintext)) {
@@ -213,31 +254,70 @@ async function decryptCredentialsPayload(
   }
 }
 
-function attachUnlockedVault(mem: UnlockedVaultMemory, credentials: Record<string, string>): void {
-  unlockedMemory = mem;
-  setUnlockedCredentialsStore(credentials, snapshot => {
-    void persistUnlockedCredentials(snapshot);
-  });
+function assertSessionActive(sessionId: number, vaultId: string): UnlockedVaultMemory {
+  if (!unlockedMemory || unlockedMemory.sessionId !== sessionId || unlockedMemory.vaultId !== vaultId) {
+    throw new Error('Vault was locked during the operation');
+  }
+  return unlockedMemory;
 }
 
-async function persistUnlockedCredentials(snapshot: Record<string, string>): Promise<void> {
+function attachUnlockedVault(
+  mem: Omit<UnlockedVaultMemory, 'sessionId'>,
+  credentials: Record<string, string>
+): void {
+  if (unlockedMemory) {
+    zeroBytes(unlockedMemory.vaultDataKey, unlockedMemory.keyEnvelopeDek);
+  }
+  const sessionId = ++vaultSessionSeq;
+  unlockedMemory = { ...mem, sessionId };
+  setUnlockedCredentialsStore(credentials, mutation =>
+    trackWrite(persistUnlockedCredentialMutation(sessionId, mem.vaultId, mutation))
+  );
+}
+
+async function persistUnlockedCredentialMutation(
+  sessionId: number,
+  vaultId: string,
+  mutation: CredentialMutation
+): Promise<void> {
   await withVaultLock(async () => {
-    if (!unlockedMemory) return;
-    const { vaultId, vaultDataKey, record } = unlockedMemory;
-    const { dataNonce, dataCiphertext } = await encryptCredentialsPayload(
-      vaultId,
-      vaultDataKey,
-      snapshot
-    );
-    const updated: LocalVaultRecord = {
-      ...record,
-      dataNonce,
-      dataCiphertext,
-      updatedAt: new Date().toISOString()
-    };
-    commitVaultRecord(updated, false);
-    if (unlockedMemory && unlockedMemory.vaultId === vaultId) {
-      unlockedMemory.record = updated;
+    const active = assertSessionActive(sessionId, vaultId);
+    const dataKeyCopy = new Uint8Array(active.vaultDataKey);
+    try {
+      const latest = loadLocalVaultRecord();
+      if (!latest || latest.vaultId !== vaultId) {
+        throw new Error('Stored vault changed in another tab; unlock again to sync');
+      }
+      // Decrypt latest storage snapshot under the exclusive lock and apply only this delta
+      // so concurrent tabs cannot overwrite each other's wallets or settings.
+      const currentCreds = await decryptCredentialsPayload(latest, dataKeyCopy);
+      if (mutation.type === 'set') {
+        currentCreds[mutation.walletId] = mutation.value;
+      } else {
+        delete currentCreds[mutation.walletId];
+      }
+
+      const { dataNonce, dataCiphertext } = await encryptCredentialsPayload(
+        vaultId,
+        dataKeyCopy,
+        currentCreds
+      );
+
+      assertSessionActive(sessionId, vaultId);
+      const updated: LocalVaultRecord = {
+        ...latest,
+        revision: (latest.revision ?? 1) + 1,
+        dataNonce,
+        dataCiphertext,
+        updatedAt: new Date().toISOString()
+      };
+      commitVaultRecord(updated, false);
+      if (unlockedMemory && unlockedMemory.sessionId === sessionId) {
+        unlockedMemory.record = updated;
+        replaceUnlockedCredentialsCache(currentCreds);
+      }
+    } finally {
+      dataKeyCopy.fill(0);
     }
   });
 }
@@ -248,7 +328,7 @@ export async function enableVault(
 ): Promise<void> {
   validateBackupPassword(password);
   await withVaultLock(async () => {
-    const existingCredentials = getAllCredentialsSnapshot();
+    const initialCredentials = getAllCredentialsSnapshot();
     const vaultId = randomHex(32);
     const vaultDataKey = new Uint8Array(32);
     crypto.getRandomValues(vaultDataKey);
@@ -260,14 +340,23 @@ export async function enableVault(
         localVaultKeyScope(vaultId)
       );
       try {
+        // Re-check legacy plaintext storage after the async PBKDF2 derivation so credentials
+        // saved in another tab during migration are never dropped when plaintext is cleared.
+        const latestLegacy = loadLegacyPlaintextCredentials();
+        const mergedCredentials: Record<string, string> = {
+          ...initialCredentials,
+          ...latestLegacy
+        };
+
         const { dataNonce, dataCiphertext } = await encryptCredentialsPayload(
           vaultId,
           vaultDataKey,
-          existingCredentials
+          mergedCredentials
         );
         const record: LocalVaultRecord = {
           version: 1,
           vaultId,
+          revision: 1,
           keyEnvelope,
           dataNonce,
           dataCiphertext,
@@ -276,8 +365,7 @@ export async function enableVault(
           updatedAt: new Date().toISOString()
         };
 
-        // Full end-to-end readback verification from serialized record before removing plaintext.
-        const parsedRecord = JSON.parse(JSON.stringify(record)) as LocalVaultRecord;
+        const parsedRecord = validateLocalVaultRecord(JSON.parse(JSON.stringify(record)));
         const verifyKey = await decryptEnvelopeWithPassword(
           parsedRecord.keyEnvelope,
           password,
@@ -285,16 +373,38 @@ export async function enableVault(
         );
         try {
           const verifiedCreds = await decryptCredentialsPayload(parsedRecord, verifyKey.plaintext);
-          if (JSON.stringify(verifiedCreds) !== JSON.stringify(existingCredentials)) {
+          if (JSON.stringify(verifiedCreds) !== JSON.stringify(mergedCredentials)) {
             throw new Error('End-to-end vault migration readback mismatch');
           }
         } finally {
           zeroBytes(verifyKey.plaintext, verifyKey.dek);
         }
 
-        commitVaultRecord(record, true);
+        // Final synchronous merge check right before committing & removing legacy storage.
+        const finalLegacy = loadLegacyPlaintextCredentials();
+        let finalCredentials = mergedCredentials;
+        let finalRecord = record;
+        if (JSON.stringify(finalLegacy) !== JSON.stringify(latestLegacy)) {
+          finalCredentials = { ...mergedCredentials, ...finalLegacy };
+          const reencrypted = await encryptCredentialsPayload(
+            vaultId,
+            vaultDataKey,
+            finalCredentials
+          );
+          finalRecord = {
+            ...record,
+            dataNonce: reencrypted.dataNonce,
+            dataCiphertext: reencrypted.dataCiphertext,
+            updatedAt: new Date().toISOString()
+          };
+        }
+
+        commitVaultRecord(finalRecord, true);
         clearLegacyPlaintextCredentials();
-        attachUnlockedVault({ vaultId, vaultDataKey, keyEnvelopeDek, record }, existingCredentials);
+        attachUnlockedVault(
+          { vaultId, vaultDataKey, keyEnvelopeDek, record: finalRecord },
+          finalCredentials
+        );
       } catch (err) {
         keyEnvelopeDek.fill(0);
         throw err;
@@ -366,12 +476,22 @@ export async function unlockVaultWithPasskey(): Promise<void> {
   }
 }
 
+/** Synchronous lock used for pagehide / immediate key wiping. */
 export function lockVault(): void {
+  vaultSessionSeq += 1;
   if (unlockedMemory) {
     zeroBytes(unlockedMemory.vaultDataKey, unlockedMemory.keyEnvelopeDek);
     unlockedMemory = null;
   }
   clearUnlockedCredentialsStore();
+}
+
+/** Graceful lock used for interactive Lock Now / idle timeout: waits briefly for queued writes. */
+export async function lockVaultGraceful(): Promise<void> {
+  if (pendingVaultWrites.size > 0) {
+    await Promise.allSettled([...pendingVaultWrites]);
+  }
+  lockVault();
 }
 
 export async function changeVaultPassword(
@@ -383,27 +503,44 @@ export async function changeVaultPassword(
     if (!unlockedMemory) {
       throw new Error('Vault must be unlocked before changing password');
     }
-    const { vaultId, keyEnvelopeDek, record } = unlockedMemory;
-    const scope = localVaultKeyScope(vaultId);
+    const { sessionId, vaultId } = unlockedMemory;
+    const dekCopy = new Uint8Array(unlockedMemory.keyEnvelopeDek);
+    try {
+      const latest = loadLocalVaultRecord();
+      if (!latest || latest.vaultId !== vaultId) {
+        throw new Error('Stored vault changed in another tab; unlock again');
+      }
+      const scope = localVaultKeyScope(vaultId);
 
-    // Confirm caller knows the current password before rotating.
-    const verified = await decryptEnvelopeWithPassword(record.keyEnvelope, currentPassword, scope);
-    zeroBytes(verified.plaintext, verified.dek);
+      // Confirm caller knows the current password against the latest stored envelope.
+      const verified = await decryptEnvelopeWithPassword(
+        latest.keyEnvelope,
+        currentPassword,
+        scope
+      );
+      zeroBytes(verified.plaintext, verified.dek);
 
-    const rotatedEnvelope = await rotatePasswordWrapInEnvelope(
-      record.keyEnvelope,
-      keyEnvelopeDek,
-      newPassword,
-      scope
-    );
-    const updated: LocalVaultRecord = {
-      ...record,
-      keyEnvelope: rotatedEnvelope,
-      updatedAt: new Date().toISOString()
-    };
-    commitVaultRecord(updated, true);
-    if (unlockedMemory && unlockedMemory.vaultId === vaultId) {
-      unlockedMemory.record = updated;
+      assertSessionActive(sessionId, vaultId);
+      const rotatedEnvelope = await rotatePasswordWrapInEnvelope(
+        latest.keyEnvelope,
+        dekCopy,
+        newPassword,
+        scope
+      );
+
+      assertSessionActive(sessionId, vaultId);
+      const updated: LocalVaultRecord = {
+        ...latest,
+        revision: (latest.revision ?? 1) + 1,
+        keyEnvelope: rotatedEnvelope,
+        updatedAt: new Date().toISOString()
+      };
+      commitVaultRecord(updated, true);
+      if (unlockedMemory && unlockedMemory.sessionId === sessionId) {
+        unlockedMemory.record = updated;
+      }
+    } finally {
+      dekCopy.fill(0);
     }
   });
 }
@@ -413,40 +550,57 @@ export async function enrollVaultPasskey(label: string): Promise<{ credentialId:
     if (!unlockedMemory) {
       throw new Error('Unlock your vault before enrolling a passkey');
     }
-    const { vaultId, keyEnvelopeDek, record } = unlockedMemory;
-    const existingIds = record.keyEnvelope.wraps
-      .filter(w => w.kind === 'webauthn-prf' && w.credentialId)
-      .map(w => w.credentialId!);
-
-    const { credentialId, prfOutput } = await enrollPasskeyPrf({
-      label: label.trim() || 'AbcPay Passkey',
-      prfEvalSalt: localVaultPrfSalt(vaultId),
-      excludeCredentialIds: existingIds
-    });
+    const { sessionId, vaultId } = unlockedMemory;
+    const dekCopy = new Uint8Array(unlockedMemory.keyEnvelopeDek);
     try {
-      const nextEnvelope = await addPrfWrapToEnvelope(
-        record.keyEnvelope,
-        keyEnvelopeDek,
-        credentialId,
-        prfOutput,
-        localVaultKeyScope(vaultId)
-      );
-      const updated: LocalVaultRecord = {
-        ...record,
-        keyEnvelope: nextEnvelope,
-        passkeyLabels: {
-          ...(record.passkeyLabels ?? {}),
-          [credentialId]: label.trim() || 'Passkey'
-        },
-        updatedAt: new Date().toISOString()
-      };
-      commitVaultRecord(updated, true);
-      if (unlockedMemory && unlockedMemory.vaultId === vaultId) {
-        unlockedMemory.record = updated;
+      const latest = loadLocalVaultRecord();
+      if (!latest || latest.vaultId !== vaultId) {
+        throw new Error('Stored vault changed in another tab; unlock again');
       }
-      return { credentialId };
+      const existingIds = latest.keyEnvelope.wraps
+        .filter(w => w.kind === 'webauthn-prf' && w.credentialId)
+        .map(w => w.credentialId!);
+
+      const { credentialId, prfOutput } = await enrollPasskeyPrf({
+        label: label.trim() || 'AbcPay Passkey',
+        prfEvalSalt: localVaultPrfSalt(vaultId),
+        excludeCredentialIds: existingIds,
+        residentKey: 'preferred'
+      });
+      try {
+        assertSessionActive(sessionId, vaultId);
+        const fresh = loadLocalVaultRecord();
+        if (!fresh || fresh.vaultId !== vaultId) {
+          throw new Error('Stored vault changed in another tab; unlock again');
+        }
+        const nextEnvelope = await addPrfWrapToEnvelope(
+          fresh.keyEnvelope,
+          dekCopy,
+          credentialId,
+          prfOutput,
+          localVaultKeyScope(vaultId)
+        );
+        assertSessionActive(sessionId, vaultId);
+        const updated: LocalVaultRecord = {
+          ...fresh,
+          revision: (fresh.revision ?? 1) + 1,
+          keyEnvelope: nextEnvelope,
+          passkeyLabels: {
+            ...(fresh.passkeyLabels ?? {}),
+            [credentialId]: label.trim() || 'Passkey'
+          },
+          updatedAt: new Date().toISOString()
+        };
+        commitVaultRecord(updated, true);
+        if (unlockedMemory && unlockedMemory.sessionId === sessionId) {
+          unlockedMemory.record = updated;
+        }
+        return { credentialId };
+      } finally {
+        prfOutput.fill(0);
+      }
     } finally {
-      prfOutput.fill(0);
+      dekCopy.fill(0);
     }
   });
 }
@@ -456,18 +610,24 @@ export async function removeVaultPasskey(credentialId: string): Promise<void> {
     if (!unlockedMemory) {
       throw new Error('Unlock your vault before removing a passkey');
     }
-    const { vaultId, record } = unlockedMemory;
-    const nextEnvelope = removeWrapFromEnvelope(record.keyEnvelope, 'webauthn-prf', credentialId);
-    const nextLabels = { ...(record.passkeyLabels ?? {}) };
+    const { sessionId, vaultId } = unlockedMemory;
+    const latest = loadLocalVaultRecord();
+    if (!latest || latest.vaultId !== vaultId) {
+      throw new Error('Stored vault changed in another tab; unlock again');
+    }
+    const nextEnvelope = removeWrapFromEnvelope(latest.keyEnvelope, 'webauthn-prf', credentialId);
+    const nextLabels = { ...(latest.passkeyLabels ?? {}) };
     delete nextLabels[credentialId];
+    assertSessionActive(sessionId, vaultId);
     const updated: LocalVaultRecord = {
-      ...record,
+      ...latest,
+      revision: (latest.revision ?? 1) + 1,
       keyEnvelope: nextEnvelope,
       passkeyLabels: nextLabels,
       updatedAt: new Date().toISOString()
     };
     commitVaultRecord(updated, true);
-    if (unlockedMemory && unlockedMemory.vaultId === vaultId) {
+    if (unlockedMemory && unlockedMemory.sessionId === sessionId) {
       unlockedMemory.record = updated;
     }
   });
@@ -475,15 +635,16 @@ export async function removeVaultPasskey(credentialId: string): Promise<void> {
 
 export async function setVaultAutoLockMinutes(minutes: number): Promise<void> {
   await withVaultLock(async () => {
-    const record = unlockedMemory?.record ?? loadLocalVaultRecord();
-    if (!record) return;
+    const latest = loadLocalVaultRecord();
+    if (!latest) return;
     const updated: LocalVaultRecord = {
-      ...record,
+      ...latest,
+      revision: (latest.revision ?? 1) + 1,
       autoLockMinutes: minutes,
       updatedAt: new Date().toISOString()
     };
     commitVaultRecord(updated, false);
-    if (unlockedMemory && unlockedMemory.vaultId === record.vaultId) {
+    if (unlockedMemory && unlockedMemory.vaultId === latest.vaultId) {
       unlockedMemory.record = updated;
     }
   });

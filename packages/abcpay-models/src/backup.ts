@@ -8,6 +8,7 @@ export const BACKUP_MIN_PASSWORD_LENGTH = 12;
 export const BACKUP_PBKDF2_ITERATIONS = 900_000;
 export const BACKUP_MIN_PBKDF2_ITERATIONS = 600_000;
 export const BACKUP_MAX_PBKDF2_ITERATIONS = 2_000_000;
+export const BACKUP_MAX_KEY_EPOCH = 1_000_000;
 export const BACKUP_MAX_AUTH_PUBKEYS = 16;
 
 export const BACKUP_ID_RE = /^[0-9a-f]{64}$/;
@@ -15,7 +16,8 @@ export const BACKUP_PUBKEY_RE = /^(02|03)[0-9a-f]{64}$/;
 export const BACKUP_PROFILE_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-const BASE64URL_RE = /^[A-Za-z0-9_-]{8,256}$/;
+// WebAuthn allows credential IDs up to 1023 raw bytes (~1364 base64url chars).
+const BASE64URL_RE = /^[A-Za-z0-9_-]{8,1400}$/;
 
 function isBase64OfByteLength(val: string, minBytes: number, maxBytes: number): boolean {
   if (!BASE64_RE.test(val) || val.length % 4 !== 0) return false;
@@ -31,7 +33,7 @@ export const backupWrapSchema = z
   .object({
     kind: backupWrapKindSchema,
     credentialId: z.string().regex(BASE64URL_RE, 'Invalid base64url credentialId').optional(),
-    keyEpoch: z.number().int().min(1).max(1_000_000),
+    keyEpoch: z.number().int().min(1).max(BACKUP_MAX_KEY_EPOCH),
     iterations: z
       .number()
       .int()

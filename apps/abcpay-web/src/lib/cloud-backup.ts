@@ -17,11 +17,45 @@ import { api, ApiError } from './api';
 import { assertPasskeyPrf, cloudBackupPrfSalt, enrollPasskeyPrf } from './passkey';
 import { loadCloudBackupMeta, saveCloudBackupMeta, type CloudBackupMeta } from './vault';
 
+export class PasskeyReenrollRequiredError extends Error {
+  constructor(public readonly passkeyCount: number) {
+    super(
+      `This cloud backup has ${passkeyCount} enrolled passkey(s). Updating the seed set re-encrypts the envelope and removes existing passkey wraps (you can re-add them afterward). Confirm to continue.`
+    );
+    this.name = 'PasskeyReenrollRequiredError';
+  }
+}
+
+function mergeSeedsByIdentity(
+  remoteSeeds: EncryptedSeedPayload['seeds'],
+  localSeeds: EncryptedSeedPayload['seeds']
+): { merged: EncryptedSeedPayload['seeds']; changed: boolean } {
+  const byId = new Map<string, EncryptedSeedPayload['seeds'][number]>();
+  for (const s of remoteSeeds) {
+    byId.set(s.seedId, s);
+  }
+  for (const s of localSeeds) {
+    byId.set(s.seedId, s);
+  }
+  const merged = [...byId.values()].sort((a, b) => a.seedId.localeCompare(b.seedId));
+  const sortedRemote = [...remoteSeeds].sort((a, b) => a.seedId.localeCompare(b.seedId));
+  const changed =
+    merged.length !== sortedRemote.length ||
+    merged.some(
+      (s, i) =>
+        s.seedId !== sortedRemote[i].seedId ||
+        s.mnemonic !== sortedRemote[i].mnemonic ||
+        s.walletName !== sortedRemote[i].walletName
+    );
+  return { merged, changed };
+}
+
 export async function createOrUpdateCloudBackup(opts: {
   handle: string;
   password: string;
   seeds: EncryptedSeedPayload['seeds'];
   profileId?: string;
+  confirmResetPasskeys?: boolean;
 }): Promise<CloudBackupMeta> {
   if (opts.seeds.length === 0) {
     throw new Error('No wallet seeds available to back up');
@@ -30,20 +64,58 @@ export async function createOrUpdateCloudBackup(opts: {
   const normalizedHandle = normalizeBackupHandle(opts.handle);
   const backupId = deriveBackupId(normalizedHandle);
   const profileId = opts.profileId ?? 'default';
-  const walletId = opts.seeds.length === 1 ? opts.seeds[0].seedId : 'multi';
-  const scope: BackupScope = { backupId, walletId, profileId };
 
   const auth = await derivePasswordBackupAuthKey(normalizedHandle, opts.password);
 
-  // Check current server revision so updates use accurate CAS expectedRevision.
+  // Check existing server backup: merge remote-only seeds so another device's seeds
+  // are never dropped, and protect enrolled passkey wraps from silent removal.
   let expectedRevision = 0;
-  let existingAuthPubKeys: string[] = [auth.pubKeyHex];
+  let mergedSeeds = opts.seeds;
   try {
     const existing = await api.getBackup(backupId, auth, profileId);
     expectedRevision = existing.revision;
-    existingAuthPubKeys = existing.authPubKeys.includes(auth.pubKeyHex)
-      ? existing.authPubKeys
-      : [auth.pubKeyHex, ...existing.authPubKeys];
+    const existingScope: BackupScope = {
+      backupId: existing.backupId,
+      walletId: existing.walletId,
+      profileId: existing.profileId
+    };
+    const dec = await decryptEnvelopeWithPassword(
+      existing.envelope,
+      opts.password,
+      existingScope
+    );
+    let remotePayload: EncryptedSeedPayload;
+    try {
+      remotePayload = JSON.parse(new TextDecoder().decode(dec.plaintext)) as EncryptedSeedPayload;
+    } finally {
+      zeroBytes(dec.plaintext, dec.dek);
+    }
+
+    const remoteSeeds = Array.isArray(remotePayload?.seeds) ? remotePayload.seeds : [];
+    const { merged, changed } = mergeSeedsByIdentity(remoteSeeds, opts.seeds);
+    mergedSeeds = merged;
+
+    const existingPasskeyIds = existing.envelope.wraps
+      .filter(w => w.kind === 'webauthn-prf' && w.credentialId)
+      .map(w => w.credentialId!);
+
+    if (!changed) {
+      const meta: CloudBackupMeta = {
+        handle: normalizedHandle,
+        backupId: existing.backupId,
+        profileId: existing.profileId,
+        walletId: existing.walletId,
+        revision: existing.revision,
+        updatedAt: existing.updatedAt,
+        passkeyCredentialIds: existingPasskeyIds
+      };
+      saveCloudBackupMeta(meta);
+      return meta;
+    }
+
+    if (existingPasskeyIds.length > 0 && !opts.confirmResetPasskeys) {
+      throw new PasskeyReenrollRequiredError(existingPasskeyIds.length);
+    }
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       expectedRevision = 0;
@@ -52,11 +124,13 @@ export async function createOrUpdateCloudBackup(opts: {
     }
   }
 
+  const walletId = mergedSeeds.length === 1 ? mergedSeeds[0].seedId : 'multi';
+  const scope: BackupScope = { backupId, walletId, profileId };
   const payload: EncryptedSeedPayload = {
     format: 'abcpay-seed-backup',
     version: 1,
     createdAt: new Date().toISOString(),
-    seeds: opts.seeds
+    seeds: mergedSeeds
   };
   const payloadBytes = utf8ToBytes(JSON.stringify(payload));
   try {
@@ -70,7 +144,7 @@ export async function createOrUpdateCloudBackup(opts: {
         profileId,
         expectedRevision,
         envelope,
-        authPubKeys: existingAuthPubKeys
+        authPubKeys: [auth.pubKeyHex]
       },
       auth
     );
@@ -121,7 +195,8 @@ export async function enrollPasskeyForCloudBackup(opts: {
     const { credentialId, prfOutput } = await enrollPasskeyPrf({
       label: opts.label?.trim() || `AbcPay Backup (${normalizedHandle})`,
       prfEvalSalt: cloudBackupPrfSalt(backupId),
-      excludeCredentialIds: existingCredIds
+      excludeCredentialIds: existingCredIds,
+      residentKey: 'required'
     });
     try {
       const prfAuth = await derivePrfBackupAuthKey(prfOutput);

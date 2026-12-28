@@ -2,6 +2,7 @@ import { secp256k1 } from '@noble/curves/secp256k1';
 import { base64, base64urlnopad } from '@scure/base';
 import {
   BACKUP_ENVELOPE_VERSION,
+  BACKUP_MAX_KEY_EPOCH,
   BACKUP_MAX_WRAPS,
   BACKUP_MIN_PASSWORD_LENGTH,
   BACKUP_MIN_PBKDF2_ITERATIONS,
@@ -588,12 +589,16 @@ export async function addPrfWrapToEnvelope(
   dek: Uint8Array,
   credentialId: string,
   prfOutput: Uint8Array,
-  scope: BackupScope
+  scope: BackupScope,
+  opts: { allowLowIterationsForTest?: boolean } = {}
 ): Promise<BackupEnvelope> {
   const existing = envelope.wraps.find(
     w => w.kind === 'webauthn-prf' && w.credentialId === credentialId
   );
   const nextEpoch = existing ? existing.keyEpoch + 1 : 1;
+  if (nextEpoch > BACKUP_MAX_KEY_EPOCH) {
+    throw new Error(`Passkey wrap keyEpoch cannot exceed ${BACKUP_MAX_KEY_EPOCH}`);
+  }
   const remaining = envelope.wraps.filter(
     w => !(w.kind === 'webauthn-prf' && w.credentialId === credentialId)
   );
@@ -620,10 +625,14 @@ export async function addPrfWrapToEnvelope(
     roundTripDek.fill(0);
   }
 
-  return {
+  const nextEnvelope: BackupEnvelope = {
     ...envelope,
     wraps: [...remaining, newWrap]
   };
+  if (!opts.allowLowIterationsForTest) {
+    backupEnvelopeSchema.parse(nextEnvelope);
+  }
+  return nextEnvelope;
 }
 
 export async function rotatePasswordWrapInEnvelope(
@@ -637,6 +646,9 @@ export async function rotatePasswordWrapInEnvelope(
   const iterations = opts.iterations ?? BACKUP_PBKDF2_ITERATIONS;
   const existing = envelope.wraps.find(w => w.kind === 'password-pbkdf2');
   const nextEpoch = existing ? existing.keyEpoch + 1 : 1;
+  if (nextEpoch > BACKUP_MAX_KEY_EPOCH) {
+    throw new Error(`Password wrap keyEpoch cannot exceed ${BACKUP_MAX_KEY_EPOCH}`);
+  }
   const remaining = envelope.wraps.filter(w => w.kind !== 'password-pbkdf2');
   if (remaining.length + 1 > BACKUP_MAX_WRAPS) {
     throw new Error(`Cannot exceed ${BACKUP_MAX_WRAPS} wraps in a backup envelope`);
@@ -674,10 +686,14 @@ export async function rotatePasswordWrapInEnvelope(
     roundTripDek.fill(0);
   }
 
-  return {
+  const nextEnvelope: BackupEnvelope = {
     ...envelope,
     wraps: [newWrap, ...remaining]
   };
+  if (!opts.allowLowIterationsForTest) {
+    backupEnvelopeSchema.parse(nextEnvelope);
+  }
+  return nextEnvelope;
 }
 
 export function removeWrapFromEnvelope(

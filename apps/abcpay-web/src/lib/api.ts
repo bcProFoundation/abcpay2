@@ -61,30 +61,29 @@ async function apiFetchV5<T>(
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-  let res: Response;
   try {
-    res = await fetch(`${API_URL}${path}`, {
+    const res = await fetch(`${API_URL}${path}`, {
       ...options,
       headers: reqHeaders,
       signal: options.signal ?? controller.signal,
       cache: 'no-store'
     });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ code: 'REQUEST_FAILED', message: res.statusText }));
+      throw new ApiError(
+        res.status,
+        err.code ?? 'REQUEST_FAILED',
+        err.message ?? 'Request failed',
+        typeof err.currentRevision === 'number' ? err.currentRevision : undefined
+      );
+    }
+
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
   } finally {
     clearTimeout(timeout);
   }
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ code: 'REQUEST_FAILED', message: res.statusText }));
-    throw new ApiError(
-      res.status,
-      err.code ?? 'REQUEST_FAILED',
-      err.message ?? 'Request failed',
-      typeof err.currentRevision === 'number' ? err.currentRevision : undefined
-    );
-  }
-
-  if (res.status === 204) return undefined as T;
-  return res.json();
 }
 
 export const API_URL = import.meta.env.VITE_API_URL ?? import.meta.env.VITE_BWS_URL ?? '/cws/api';

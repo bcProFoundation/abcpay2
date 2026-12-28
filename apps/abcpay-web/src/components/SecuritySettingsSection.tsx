@@ -9,6 +9,7 @@ import {
   type CloudBackupMeta
 } from '../lib/vault';
 import {
+  PasskeyReenrollRequiredError,
   createOrUpdateCloudBackup,
   deleteCloudBackup,
   enrollPasskeyForCloudBackup,
@@ -82,6 +83,7 @@ export function SecuritySettingsSection() {
   const [cloudMsg, setCloudMsg] = useState('');
   const [cloudErr, setCloudErr] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmPasskeyReset, setConfirmPasskeyReset] = useState(false);
 
   const handleEnableVault = async (e: FormEvent) => {
     e.preventDefault();
@@ -196,8 +198,7 @@ export function SecuritySettingsSection() {
     }
   };
 
-  const handleSyncCloudBackup = async (e: FormEvent) => {
-    e.preventDefault();
+  const runSyncCloudBackup = async (confirmResetPasskeys: boolean) => {
     setCloudErr('');
     setCloudMsg('');
     if (!cloudHandle.trim()) {
@@ -217,17 +218,27 @@ export function SecuritySettingsSection() {
       const meta = await createOrUpdateCloudBackup({
         handle: cloudHandle,
         password: cloudPw,
-        seeds: exportableSeeds
+        seeds: exportableSeeds,
+        confirmResetPasskeys
       });
       setCloudMeta(meta);
       setCloudPw('');
       setCloudPwConfirm('');
+      setConfirmPasskeyReset(false);
       setCloudMsg(`Encrypted cloud backup synced (revision #${meta.revision}).`);
     } catch (err) {
+      if (err instanceof PasskeyReenrollRequiredError) {
+        setConfirmPasskeyReset(true);
+      }
       setCloudErr((err as Error).message);
     } finally {
       setCloudBusy(false);
     }
+  };
+
+  const handleSyncCloudBackup = async (e: FormEvent) => {
+    e.preventDefault();
+    await runSyncCloudBackup(false);
   };
 
   const handleEnrollCloudPasskey = async () => {
@@ -598,6 +609,34 @@ export function SecuritySettingsSection() {
                   </button>
                 )}
               </div>
+              {confirmPasskeyReset && (
+                <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/30 space-y-2">
+                  <p className="text-xs text-amber-200">
+                    Re-encrypting your updated seed set removes existing cloud passkey wraps. You
+                    can re-add passkeys after updating.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={cloudBusy}
+                      onClick={() => void runSyncCloudBackup(true)}
+                      className="px-3 py-1 rounded-full bg-amber-400 text-black font-medium text-xs disabled:opacity-50"
+                    >
+                      Confirm Update & Reset Passkeys
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmPasskeyReset(false);
+                        setCloudErr('');
+                      }}
+                      className="px-3 py-1 rounded-full border border-white/15 text-xs"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </form>
 
             {cloudMeta && (

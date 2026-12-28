@@ -1,7 +1,11 @@
 const CREDENTIALS_KEY = 'abcpay_v2_credentials';
 export const VAULT_STORAGE_KEY = 'abcpay_v2_vault';
 
-type MutateListener = (snapshot: Record<string, string>) => void;
+export type CredentialMutation =
+  | { type: 'set'; walletId: string; value: string }
+  | { type: 'remove'; walletId: string };
+
+type MutateListener = (mutation: CredentialMutation) => Promise<void>;
 
 let unlockedCredentials: Record<string, string> | null = null;
 let mutateListener: MutateListener | null = null;
@@ -20,6 +24,12 @@ export function setUnlockedCredentialsStore(
 ): void {
   unlockedCredentials = { ...credentials };
   mutateListener = onMutate;
+}
+
+export function replaceUnlockedCredentialsCache(credentials: Record<string, string>): void {
+  if (unlockedCredentials !== null) {
+    unlockedCredentials = { ...credentials };
+  }
 }
 
 export function clearUnlockedCredentialsStore(): void {
@@ -44,6 +54,15 @@ export function hasLegacyPlaintextCredentials(): boolean {
   }
 }
 
+export function loadLegacyPlaintextCredentials(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(CREDENTIALS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export function clearLegacyPlaintextCredentials(): void {
   try {
     localStorage.removeItem(CREDENTIALS_KEY);
@@ -59,19 +78,35 @@ export function getAllCredentialsSnapshot(): Record<string, string> {
   if (isVaultStored()) {
     return {};
   }
-  return loadAllLegacyCredentials();
+  return loadLegacyPlaintextCredentials();
 }
 
-export function saveCredentials(walletId: string, credentials: string) {
+export async function saveCredentials(walletId: string, credentials: string): Promise<void> {
   if (unlockedCredentials !== null) {
+    const hadPrev = Object.prototype.hasOwnProperty.call(unlockedCredentials, walletId);
+    const prevValue = unlockedCredentials[walletId];
     unlockedCredentials[walletId] = credentials;
-    mutateListener?.({ ...unlockedCredentials });
+    try {
+      if (!mutateListener) {
+        throw new Error('Encrypted vault persistence handler is unavailable');
+      }
+      await mutateListener({ type: 'set', walletId, value: credentials });
+    } catch (err) {
+      if (unlockedCredentials !== null) {
+        if (hadPrev) {
+          unlockedCredentials[walletId] = prevValue;
+        } else {
+          delete unlockedCredentials[walletId];
+        }
+      }
+      throw err;
+    }
     return;
   }
   if (isVaultStored()) {
     throw new Error('Encrypted vault is locked; unlock before modifying credentials');
   }
-  const all = loadAllLegacyCredentials();
+  const all = loadLegacyPlaintextCredentials();
   all[walletId] = credentials;
   localStorage.setItem(CREDENTIALS_KEY, JSON.stringify(all));
 }
@@ -83,29 +118,32 @@ export function getCredentials(walletId: string): string | null {
   if (isVaultStored()) {
     return null;
   }
-  const all = loadAllLegacyCredentials();
+  const all = loadLegacyPlaintextCredentials();
   return all[walletId] ?? null;
 }
 
-export function removeCredentials(walletId: string) {
+export async function removeCredentials(walletId: string): Promise<void> {
   if (unlockedCredentials !== null) {
+    const hadPrev = Object.prototype.hasOwnProperty.call(unlockedCredentials, walletId);
+    const prevValue = unlockedCredentials[walletId];
     delete unlockedCredentials[walletId];
-    mutateListener?.({ ...unlockedCredentials });
+    try {
+      if (!mutateListener) {
+        throw new Error('Encrypted vault persistence handler is unavailable');
+      }
+      await mutateListener({ type: 'remove', walletId });
+    } catch (err) {
+      if (unlockedCredentials !== null && hadPrev) {
+        unlockedCredentials[walletId] = prevValue;
+      }
+      throw err;
+    }
     return;
   }
   if (isVaultStored()) {
     throw new Error('Encrypted vault is locked; unlock before modifying credentials');
   }
-  const all = loadAllLegacyCredentials();
+  const all = loadLegacyPlaintextCredentials();
   delete all[walletId];
   localStorage.setItem(CREDENTIALS_KEY, JSON.stringify(all));
-}
-
-function loadAllLegacyCredentials(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(CREDENTIALS_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
 }

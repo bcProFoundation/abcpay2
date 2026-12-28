@@ -23,8 +23,38 @@ const MIME = {
   '.map': 'application/json; charset=utf-8'
 };
 
-// Strict CSP modeled on Lotus Vase: no third-party scripts/connections,
-// no framing, and explicit allowlists for local PWA, QR camera, and blob token icons.
+// Strict CSP modeled on Lotus Vase: no third-party scripts, no framing,
+// and explicit allowlists for local PWA, QR camera, blob token icons,
+// required Chronik payment-verification origins, and optional cross-origin API.
+const CHRONIK_CONNECT_ORIGINS = [
+  'https://chronik.e.cash',
+  'https://xec.paybutton.org',
+  'https://chronik.pay2stay.com',
+  'https://chronik.everdoge.me'
+];
+
+function extraConnectOrigins() {
+  const origins = [];
+  for (const raw of [process.env.VITE_API_URL, process.env.CSP_CONNECT_SRC]) {
+    if (!raw) continue;
+    for (const part of raw.split(/\s+/)) {
+      try {
+        const parsed = new URL(part);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          origins.push(parsed.origin);
+        }
+      } catch {
+        // Ignore relative paths like /cws/api
+      }
+    }
+  }
+  return origins;
+}
+
+const CONNECT_SRC = [...new Set(["'self'", ...CHRONIK_CONNECT_ORIGINS, ...extraConnectOrigins()])].join(
+  ' '
+);
+
 const CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
   "manifest-src 'self'",
@@ -34,7 +64,7 @@ const CONTENT_SECURITY_POLICY = [
   "font-src 'self'",
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
-  "connect-src 'self'",
+  `connect-src ${CONNECT_SRC}`,
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'none'",
@@ -171,7 +201,8 @@ function handleRequest(req, res) {
         return;
       }
       const ext = path.extname(filePath).toLowerCase();
-      const isHashedAsset = filePath.includes(`${path.sep}assets${path.sep}`);
+      const relPath = path.relative(DIST, filePath).split(path.sep).join('/');
+      const isHashedAsset = relPath.startsWith('assets/') && ext !== '.html';
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         'Content-Type': MIME[ext] || 'application/octet-stream',

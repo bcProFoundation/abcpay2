@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BACKUP_MAX_KEY_EPOCH,
   BACKUP_MIN_PASSWORD_LENGTH,
   BACKUP_MIN_PBKDF2_ITERATIONS,
   backupEnvelopeSchema,
@@ -7,6 +8,7 @@ import {
 } from '@bcpros/abcpay-models';
 import {
   addPrfWrapToEnvelope,
+  bytesToBase64Url,
   createPasswordEnvelope,
   decryptEnvelopeWithPassword,
   decryptEnvelopeWithPrf,
@@ -126,7 +128,9 @@ describe('backup-envelope', () => {
       FAST_TEST_OPTS
     );
 
-    const env2 = await addPrfWrapToEnvelope(env1, dek, credId, prfSecret, SCOPE);
+    const env2 = await addPrfWrapToEnvelope(env1, dek, credId, prfSecret, SCOPE, {
+      allowLowIterationsForTest: true
+    });
     expect(env2.wraps).toHaveLength(2);
 
     const viaPrf = await decryptEnvelopeWithPrf(env2, credId, prfSecret, SCOPE, {
@@ -206,7 +210,40 @@ describe('backup-envelope', () => {
       SCOPE,
       { iterations: BACKUP_MIN_PBKDF2_ITERATIONS }
     );
-    zeroBytes(dek);
     expect(() => backupEnvelopeSchema.parse(envelope)).not.toThrow();
+
+    // Long WebAuthn credential IDs (>192 raw bytes -> 258+ base64url chars) must pass schema validation.
+    const longCredId = bytesToBase64Url(new Uint8Array(193).fill(0x5a));
+    expect(longCredId.length).toBe(258);
+    const prfSecret = new Uint8Array(32).fill(0x33);
+    const withLongCred = await addPrfWrapToEnvelope(envelope, dek, longCredId, prfSecret, SCOPE);
+    expect(() => backupEnvelopeSchema.parse(withLongCred)).not.toThrow();
+
+    // Exhausted keyEpoch boundary must be rejected before returning an invalid envelope.
+    const maxedEpochEnv = {
+      ...envelope,
+      wraps: envelope.wraps.map(w => ({ ...w, keyEpoch: BACKUP_MAX_KEY_EPOCH }))
+    };
+    await expect(
+      rotatePasswordWrapInEnvelope(
+        maxedEpochEnv,
+        dek,
+        'another-strong-password-1234',
+        SCOPE,
+        FAST_TEST_OPTS
+      )
+    ).rejects.toThrow(/keyEpoch cannot exceed/);
+
+    const maxedPrfEnv = {
+      ...withLongCred,
+      wraps: withLongCred.wraps.map(w =>
+        w.kind === 'webauthn-prf' ? { ...w, keyEpoch: BACKUP_MAX_KEY_EPOCH } : w
+      )
+    };
+    await expect(
+      addPrfWrapToEnvelope(maxedPrfEnv, dek, longCredId, prfSecret, SCOPE)
+    ).rejects.toThrow(/keyEpoch cannot exceed/);
+
+    zeroBytes(dek);
   });
 });

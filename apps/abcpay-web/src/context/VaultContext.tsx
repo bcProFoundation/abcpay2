@@ -19,6 +19,7 @@ import {
   isVaultEnabled,
   isVaultUnlocked,
   lockVault,
+  lockVaultGraceful,
   removeVaultPasskey,
   setVaultAutoLockMinutes,
   unlockVaultWithPasskey,
@@ -75,8 +76,7 @@ export function VaultProvider({ children }: { children: ReactNode }) {
 
   const lock = useCallback(() => {
     if (!isVaultEnabled()) return;
-    lockVault();
-    syncState();
+    void lockVaultGraceful().finally(syncState);
   }, [syncState]);
 
   useEffect(() => {
@@ -84,11 +84,10 @@ export function VaultProvider({ children }: { children: ReactNode }) {
       getTimeoutMinutes: () => timeoutRef.current,
       isUnlocked: () => unlockedRef.current,
       onLock: () => {
-        lockVault();
-        syncState();
+        void lockVaultGraceful().finally(syncState);
       },
       onPageHide: () => {
-        // Always wipe in-memory key buffers when the tab is unloaded/hidden permanently.
+        // Always wipe in-memory key buffers immediately when the tab unloads.
         if (isVaultEnabled()) {
           lockVault();
         }

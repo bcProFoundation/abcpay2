@@ -101,6 +101,7 @@ export async function enrollPasskeyPrf(opts: {
   label: string;
   prfEvalSalt: Uint8Array;
   excludeCredentialIds?: string[];
+  residentKey?: ResidentKeyRequirement;
 }): Promise<PasskeyPrfResult> {
   if (!isPasskeySupported()) {
     throw new Error('Passkeys require a secure (HTTPS) browser with WebAuthn support');
@@ -132,7 +133,7 @@ export async function enrollPasskeyPrf(opts: {
         { type: 'public-key', alg: -257 }
       ],
       authenticatorSelection: {
-        residentKey: 'preferred',
+        residentKey: opts.residentKey ?? 'preferred',
         userVerification: 'required'
       },
       excludeCredentials,

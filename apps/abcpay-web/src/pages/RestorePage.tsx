@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   XEC_NATIVE_COIN_TYPE,
@@ -51,6 +51,7 @@ export function RestorePage() {
   const [fileText, setFileText] = useState('');
   const [fileName, setFileName] = useState('');
   const [filePassword, setFilePassword] = useState('');
+  const fileReadSeqRef = useRef(0);
 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -176,7 +177,7 @@ export function RestorePage() {
         effectiveCreds.xPubKey,
         ...(accountResponse.copayers ?? []).map(c => c.xPubKey)
       ]);
-      saveCredentials(
+      await saveCredentials(
         info.id,
         JSON.stringify({
           walletId: info.id,
@@ -285,10 +286,20 @@ export function RestorePage() {
 
   const onFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    setFileName(file.name);
-    setFileText(await file.text());
+    const seq = ++fileReadSeqRef.current;
+    setFileName('');
+    setFileText('');
     setError('');
+    if (!file) return;
+    try {
+      const text = await file.text();
+      if (seq !== fileReadSeqRef.current) return;
+      setFileName(file.name);
+      setFileText(text);
+    } catch {
+      if (seq !== fileReadSeqRef.current) return;
+      setError('Failed to read selected backup file');
+    }
   };
 
   const onFileSubmit = async (e: FormEvent) => {
