@@ -88,7 +88,8 @@ export class PsbtService {
     }
     const stored = await this.loadStored(proposalId);
     if (!stored) throw new Error('Proposal has no PSBT');
-    const psbt = this.parseStored(stored.psbt, proposal.coin);
+    if (proposal.coin === 'xpi') throw new Error('PSBT is not supported for Lotus v2');
+    const psbt = this.parseStored(stored.psbt, proposal.coin as 'xec' | 'doge');
 
     const [copayer] = await db
       .select({ xPubKey: copayers.xPubKey })

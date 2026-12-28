@@ -30,7 +30,7 @@ export interface PaymentRequestRecord {
   walletId: string;
   direction: 'outgoing' | 'incoming';
   counterpartyIdentity: string;
-  coin: 'xec' | 'doge';
+  coin: 'xec' | 'doge' | 'xpi';
   network: 'livenet' | 'testnet';
   address: string;
   amountSat?: number;
@@ -86,7 +86,7 @@ export function removePaymentRequest(walletId: string, requestId: string, direct
 }
 
 export interface PaymentRequestPayload {
-  coin: 'xec' | 'doge';
+  coin: 'xec' | 'doge' | 'xpi';
   network: 'livenet' | 'testnet';
   address: string;
   amount: number | null;
@@ -191,7 +191,7 @@ export async function sendPaymentReceipt(opts: {
 }
 
 export async function verifyPaymentOnChain(
-  coin: 'xec' | 'doge',
+  coin: 'xec' | 'doge' | 'xpi',
   record: PaymentRequestRecord,
   txid: string
 ): Promise<boolean> {

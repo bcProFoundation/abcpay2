@@ -15,4 +15,5 @@ export * from './envelope';
 export * from './payjoin';
 export * from './auth';
 export * from './chronik';
+export * from './lotus';
 export * from './backup-envelope';

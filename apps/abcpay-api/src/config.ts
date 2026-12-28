@@ -7,6 +7,7 @@ export interface AppConfig {
   chronik: {
     xecUrls: string[];
     dogeUrls: string[];
+    xpiUrls: string[];
   };
 }
 
@@ -20,6 +21,7 @@ export const config: AppConfig = {
     xecUrls: (process.env.CHRONIK_XEC_URLS ?? 'https://chronik.e.cash,https://chronik.pay2stay.com/xec').split(','),
     dogeUrls: (
       process.env.CHRONIK_DOGE_URLS ?? 'https://chronik.pay2stay.com/doge,https://chronik.everdoge.me/doge'
-    ).split(',')
+    ).split(','),
+    xpiUrls: (process.env.CHRONIK_XPI_URLS ?? 'https://explorer.lotus.net,https://mainnet.lotus.net').split(',')
   }
 };

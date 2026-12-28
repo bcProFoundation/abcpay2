@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
-export const supportedChains = ['XEC', 'DOGE'] as const;
+export const supportedChains = ['XEC', 'DOGE', 'XPI'] as const;
 export type SupportedChain = (typeof supportedChains)[number];
 
-export const supportedCoins = ['xec', 'doge'] as const;
+export const supportedCoins = ['xec', 'doge', 'xpi'] as const;
 export type SupportedCoin = (typeof supportedCoins)[number];
 
 export const networkSchema = z.enum(['livenet', 'testnet']);
@@ -57,6 +57,19 @@ export const COIN_CONFIGS: Record<SupportedCoin, CoinConfig> = {
     coinColor: '#C2A633',
     backgroundColor: '#C2A633',
     bip44CoinType: 3
+  },
+  xpi: {
+    name: 'Lotus',
+    chain: 'XPI',
+    coin: 'xpi',
+    unitName: 'XPI',
+    unitToSatoshi: 1_000_000,
+    unitDecimals: 6,
+    hasMultiSig: false,
+    protocolPrefix: { livenet: 'xpi', testnet: 'txpi' },
+    coinColor: '#7C5CFF',
+    backgroundColor: '#5B3FD6',
+    bip44CoinType: 10605
   }
 };
 

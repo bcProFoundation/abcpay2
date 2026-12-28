@@ -19,15 +19,21 @@ export interface CoinSelectResult {
 }
 
 export function dustThreshold(coin: SupportedCoin): number {
-  return coin === 'xec' ? 546 : 1_000_000;
+  if (coin === 'xec') return 546;
+  if (coin === 'xpi') return 26_597;
+  return 1_000_000;
 }
 
 export function defaultFeePerKb(coin: SupportedCoin): number {
-  return coin === 'xec' ? 2000 : 100_000_000;
+  if (coin === 'xec') return 2000;
+  if (coin === 'xpi') return 40_000;
+  return 100_000_000;
 }
 
 export function minRelayFeePerKb(coin: SupportedCoin): number {
-  return coin === 'xec' ? 1000 : 100_000_000;
+  if (coin === 'xec') return 1000;
+  if (coin === 'xpi') return 10_000;
+  return 100_000_000;
 }
 
 export function isSpendableUtxo(utxo: SelectableUtxo): boolean {

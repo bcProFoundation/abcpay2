@@ -30,7 +30,11 @@ function generateWalletId(): string {
 }
 
 function chronikCfg() {
-  return { xecUrls: config.chronik.xecUrls, dogeUrls: config.chronik.dogeUrls };
+  return {
+    xecUrls: config.chronik.xecUrls,
+    dogeUrls: config.chronik.dogeUrls,
+    xpiUrls: config.chronik.xpiUrls
+  };
 }
 
 export interface DiscoverWalletCandidate {
@@ -78,6 +82,9 @@ export class WalletService {
     }
     if (req.n < 1 || req.m < 1 || req.m > req.n) {
       throw new Error('Invalid m-of-n configuration');
+    }
+    if (req.coin === 'xpi' && (req.n !== 1 || req.m !== 1)) {
+      throw new Error('Lotus v2 wallets are single-sig only');
     }
 
     const walletId = generateWalletId();

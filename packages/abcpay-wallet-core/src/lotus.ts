@@ -1,0 +1,340 @@
+import { schnorr } from '@noble/curves/secp256k1';
+import { ChronikClient } from '@givelotus/chronik-client';
+import {
+  LOTUS_REGTEST,
+  LOTUS_SIGNING_PROFILES,
+  decodeLotusRawAddress,
+  encodeLotusKeyhashAddress,
+  lotusBranchLeaf,
+  lotusKeyhash,
+  lotusKeyhashTemplate,
+  signLotusTransaction,
+  type LotusChainDescriptor
+} from '@givelotus/nakamoto/lotus';
+import type { Network, TxHistoryItem } from '@bcpros/abcpay-models';
+import { bytesToHex, hexToBytes } from './bytes';
+import { deriveKeyAt, derivePrivateKey, publicKeyFromPrivate } from './keys';
+import type { ScriptUtxo } from './chronik';
+import type { UnsignedTx } from './tx';
+
+export const LOTUS_COIN_TYPE = 10605;
+export const LOTUS_DUST_ATOMS = 26_597;
+export const LOTUS_DEFAULT_FEE_ATOMS = 40_000;
+
+/** Mainnet Lotus v2 descriptor pinned to the live chain identity. */
+export const LOTUS_MAINNET: LotusChainDescriptor = Object.freeze({
+  ...LOTUS_REGTEST,
+  protocolId: 'lotus-mainnet',
+  network: 'mainnet',
+  chainId: LOTUS_SIGNING_PROFILES.mainnet.chainId,
+  genesisHash: LOTUS_SIGNING_PROFILES.mainnet.genesisHash,
+  address: Object.freeze({
+    ...LOTUS_REGTEST.address,
+    hrp: 'xpi',
+    checksumConstant: 0xb70061479en
+  })
+});
+
+export function lotusChainForNetwork(network: Network = 'livenet'): LotusChainDescriptor {
+  return network === 'testnet'
+    ? {
+        ...LOTUS_REGTEST,
+        protocolId: LOTUS_SIGNING_PROFILES.testnet.profileId,
+        network: 'testnet',
+        chainId: LOTUS_SIGNING_PROFILES.testnet.chainId,
+        genesisHash: LOTUS_SIGNING_PROFILES.testnet.genesisHash,
+        address: {
+          ...LOTUS_REGTEST.address,
+          hrp: 'txpi',
+          checksumConstant: 0xadda0f1635n
+        }
+      }
+    : LOTUS_MAINNET;
+}
+
+export function lotusHrp(network: Network = 'livenet'): 'xpi' | 'txpi' {
+  return network === 'testnet' ? 'txpi' : 'xpi';
+}
+
+export function xOnlyFromCompressed(publicKeyHex: string): Uint8Array {
+  const bytes = hexToBytes(publicKeyHex);
+  if (bytes.length === 32) return bytes;
+  if (bytes.length === 33 && (bytes[0] === 0x02 || bytes[0] === 0x03)) return bytes.slice(1);
+  throw new Error('Expected a compressed secp256k1 public key');
+}
+
+export function lotusKeyhashFromPublicKey(publicKeyHex: string): Uint8Array {
+  return lotusKeyhash(xOnlyFromCompressed(publicKeyHex));
+}
+
+export function lotusBranchRootFromPublicKey(
+  publicKeyHex: string,
+  network: Network = 'livenet'
+): string {
+  const chain = lotusChainForNetwork(network);
+  const template = lotusKeyhashTemplate(xOnlyFromCompressed(publicKeyHex));
+  return bytesToHex(lotusBranchLeaf(chain, template.script));
+}
+
+export function encodeLotusAddressFromPublicKey(
+  publicKeyHex: string,
+  network: Network = 'livenet'
+): string {
+  return encodeLotusKeyhashAddress(lotusChainForNetwork(network), lotusKeyhashFromPublicKey(publicKeyHex));
+}
+
+export interface DecodedLotusAddress {
+  address: string;
+  type: 0 | 1;
+  payloadHex: string;
+  rootHex: string;
+}
+
+export function decodeLotusWalletAddress(
+  address: string,
+  network: Network = 'livenet'
+): DecodedLotusAddress {
+  const decoded = decodeLotusRawAddress(address.trim(), lotusHrp(network));
+  if (!decoded.ok) {
+    throw new Error(`Invalid Lotus address (${decoded.error.code})`);
+  }
+  const dest = decoded.value.destination;
+  if (dest.type === 2) throw new Error('Lotus payment-code addresses are not spendable destinations');
+  const root = dest.type === 0 ? dest.root : dest.root;
+  const payload = dest.type === 0 ? dest.root : dest.keyhash;
+  return {
+    address: decoded.value.address,
+    type: dest.type,
+    payloadHex: bytesToHex(payload),
+    rootHex: bytesToHex(root)
+  };
+}
+
+export function validateLotusAddress(address: string, network: Network = 'livenet'): boolean {
+  try {
+    decodeLotusWalletAddress(address, network);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function deriveLotusAddressFromXpub(opts: {
+  xPubKey: string;
+  path: string;
+  network?: Network;
+}): { address: string; publicKey: string; rootHex: string; keyhashHex: string } {
+  const parts = opts.path.replace(/^m\//, '').split('/');
+  const change = Number(parts[parts.length - 2]);
+  const index = Number(parts[parts.length - 1]);
+  const child = deriveKeyAt(opts.xPubKey, change === 1, index);
+  if (!child.publicKey) throw new Error('Failed to derive Lotus public key');
+  const publicKey = bytesToHex(child.publicKey);
+  return {
+    address: encodeLotusAddressFromPublicKey(publicKey, opts.network ?? 'livenet'),
+    publicKey,
+    rootHex: lotusBranchRootFromPublicKey(publicKey, opts.network ?? 'livenet'),
+    keyhashHex: bytesToHex(lotusKeyhashFromPublicKey(publicKey))
+  };
+}
+
+const lotusClients = new Map<string, ChronikClient>();
+
+function lotusTransportFor(url: string): 'protobuf' | 'gateway' {
+  return url.includes('explorer.lotus.net') ? 'gateway' : 'protobuf';
+}
+
+export function getLotusChronikClient(urls: string[]): ChronikClient {
+  const ordered = urls.length > 0 ? urls : ['https://explorer.lotus.net'];
+  const key = ordered.join(',');
+  const existing = lotusClients.get(key);
+  if (existing) return existing;
+  const client = new ChronikClient({
+    urls: ordered,
+    transport: lotusTransportFor(ordered[0]!)
+  });
+  lotusClients.set(key, client);
+  return client;
+}
+
+async function withLotusClient<T>(urls: string[], fn: (client: ChronikClient) => Promise<T>): Promise<T> {
+  const ordered = urls.length > 0 ? urls : ['https://explorer.lotus.net'];
+  let lastError: unknown;
+  for (const url of ordered) {
+    try {
+      return await fn(getLotusChronikClient([url]));
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Lotus Chronik request failed');
+}
+
+async function collectBranchRecords(
+  client: ChronikClient,
+  rootHex: string,
+  kind: 'utxos' | 'outputs'
+) {
+  const items = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const query = { anyBranch: [rootHex], pageSize: 100, cursor };
+    const res = kind === 'utxos' ? await client.branchUtxos(query) : await client.branchOutputs(query);
+    items.push(...res.items, ...(page === 0 ? res.unconfirmedItems : []));
+    if (res.exhausted || !res.nextCursor) break;
+    cursor = res.nextCursor;
+  }
+  return items;
+}
+
+export async function getLotusUtxosForAddress(
+  address: string,
+  urls: string[],
+  network: Network = 'livenet'
+): Promise<ScriptUtxo[]> {
+  const decoded = decodeLotusWalletAddress(address, network);
+  const records = await withLotusClient(urls, client => collectBranchRecords(client, decoded.rootHex, 'utxos'));
+  return records
+    .filter(item => !item.record.isBurn && !item.record.spend)
+    .map(item => ({
+      txid: item.record.txid,
+      vout: item.record.outIdx,
+      satoshis: Number(item.record.value),
+      address: decoded.address,
+      confirmations: item.record.creation?.height ? 1 : 0,
+      scriptPubKey: decoded.rootHex,
+      token: item.record.hasToken
+        ? {
+            tokenId: item.record.tokenId,
+            atoms: item.record.value.toString(),
+            isMintBaton: false
+          }
+        : undefined
+    }));
+}
+
+export async function hasLotusAddressActivity(
+  address: string,
+  urls: string[],
+  network: Network = 'livenet'
+): Promise<boolean> {
+  const decoded = decodeLotusWalletAddress(address, network);
+  const outputs = await withLotusClient(urls, client =>
+    client.branchOutputs({ anyBranch: [decoded.rootHex], pageSize: 1 })
+  );
+  return outputs.items.length > 0 || outputs.unconfirmedItems.length > 0;
+}
+
+export async function getLotusTxHistoryForAddress(
+  address: string,
+  urls: string[],
+  network: Network = 'livenet'
+): Promise<TxHistoryItem[]> {
+  const decoded = decodeLotusWalletAddress(address, network);
+  const records = await withLotusClient(urls, client => collectBranchRecords(client, decoded.rootHex, 'outputs'));
+  const byTx = new Map<string, { received: number; spent: number; height?: number; time: number }>();
+
+  for (const item of records) {
+    const rec = item.record;
+    const created = byTx.get(rec.txid) ?? { received: 0, spent: 0, time: Date.now() };
+    created.received += Number(rec.value);
+    created.height = rec.creation?.height !== undefined ? Number(rec.creation.height) : created.height;
+    byTx.set(rec.txid, created);
+    if (rec.spend) {
+      const spent = byTx.get(rec.spend.transaction.txid) ?? {
+        received: 0,
+        spent: 0,
+        height: Number(rec.spend.transaction.height),
+        time: Date.now()
+      };
+      spent.spent += Number(rec.value);
+      byTx.set(rec.spend.transaction.txid, spent);
+    }
+  }
+
+  return [...byTx.entries()]
+    .map(([txid, info]) => {
+      const net = info.received - info.spent;
+      return {
+        txid,
+        action: net >= 0 ? 'received' : 'sent',
+        amount: Math.abs(net),
+        fees: 0,
+        time: info.time,
+        confirmations: info.height ? 1 : 0,
+        blockheight: info.height,
+        address: decoded.address
+      } satisfies TxHistoryItem;
+    })
+    .sort((a, b) => (b.blockheight ?? 0) - (a.blockheight ?? 0));
+}
+
+export async function broadcastLotusTx(rawTxHex: string, urls: string[]): Promise<string> {
+  return withLotusClient(urls, async client => {
+    const result = await client.broadcastTx(rawTxHex);
+    return result.txid;
+  });
+}
+
+export async function getLotusFeeQuote(urls: string[]): Promise<{
+  atomsPerKcu: number;
+  floorAtomsPerKcu: number;
+  dustLimitAtoms: number;
+}> {
+  try {
+    const status = await withLotusClient(urls, client => client.status());
+    return {
+      atomsPerKcu: Number(status.feeRate?.atomsPerKcu ?? 40_000),
+      floorAtomsPerKcu: Number(status.feeRate?.floorAtomsPerKcu ?? 10_000),
+      dustLimitAtoms: Number(status.dustLimitAtoms ?? LOTUS_DUST_ATOMS)
+    };
+  } catch {
+    return { atomsPerKcu: 40_000, floorAtomsPerKcu: 10_000, dustLimitAtoms: LOTUS_DUST_ATOMS };
+  }
+}
+
+export function estimateLotusFeeAtoms(inputCount: number, outputCount: number, atomsPerKcu: number): number {
+  // Native keyhash spends are larger than Bitcoin P2PKH; keep a conservative floor.
+  const costUnits = 180 * inputCount + 90 * outputCount + 80;
+  return Math.max(LOTUS_DEFAULT_FEE_ATOMS, Math.ceil((costUnits * atomsPerKcu) / 1000));
+}
+
+export function signLotusPayment(tx: UnsignedTx, xPrivKey: string, network: Network = 'livenet'): {
+  raw: string;
+  txid: string;
+} {
+  if (tx.inputs.length === 0 || tx.outputs.length === 0) {
+    throw new Error('Lotus transaction needs inputs and outputs');
+  }
+  const chain = lotusChainForNetwork(network);
+  const spends = tx.inputs.map(input => {
+    const secret = derivePrivateKey(xPrivKey, input.path);
+    const publicKey = xOnlyFromCompressed(publicKeyFromPrivate(secret));
+    const template = lotusKeyhashTemplate(publicKey);
+    const root = lotusBranchLeaf(chain, template.script);
+    return {
+      prevTxid: hexToBytes(input.txid),
+      prevIndex: input.vout,
+      coin: {
+        value: BigInt(input.satoshis),
+        branches: [root],
+        paths: [[0]]
+      },
+      template,
+      signer: {
+        publicKey,
+        sign: (digest: Uint8Array) => schnorr.sign(digest, secret)
+      }
+    };
+  });
+  const outputs = tx.outputs.map(output => {
+    const decoded = decodeLotusWalletAddress(output.address, network);
+    return {
+      value: BigInt(output.satoshis),
+      branches: [hexToBytes(decoded.rootHex)],
+      paths: [[0]]
+    };
+  });
+  const signed = signLotusTransaction({ chain, inputs: spends, outputs });
+  return { raw: bytesToHex(signed.raw), txid: bytesToHex(signed.txid) };
+}
