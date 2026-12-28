@@ -15,7 +15,7 @@ import {
   sortAccounts,
   type WalletCredentials
 } from '@bcpros/abcpay-wallet-core';
-import { api } from './api';
+import { api, ApiError } from './api';
 import { saveCredentials } from './credentials-store';
 import { persistJoinRecord } from './proposal-verify';
 import { walletFromResponse, type LocalAccount } from '../context/WalletContext';
@@ -192,9 +192,11 @@ export async function enableCoinForSeed(opts: {
 
 async function materializeLotusRecoveryAccount(
   creds: WalletCredentials,
-  walletLabel: string
+  walletLabel: string,
+  copayerName = walletLabel
 ): Promise<LocalAccount> {
   const label = walletLabel.trim() || 'Lotus';
+  const memberName = copayerName.trim() || label;
   const recovered = (
     await api.recoverWallets({
       copayerIds: [creds.copayerId],
@@ -208,9 +210,9 @@ async function materializeLotusRecoveryAccount(
           requestPubKey: creds.requestPubKey,
           walletPubKey: creds.walletPubKey,
           name: label,
-          copayerName: label,
+          copayerName: memberName,
           copayerSignature: signMessage(
-            [label, creds.xPubKey, creds.requestPubKey].join('|'),
+            [memberName, creds.xPubKey, creds.requestPubKey].join('|'),
             creds.walletPrivKey
           ),
           ownershipProof: signDiscoverCandidateProof(creds)
@@ -219,7 +221,9 @@ async function materializeLotusRecoveryAccount(
       includeEmptyPaths: true
     })
   ).wallets;
-  const match = recovered.find(wallet => wallet.coin === 'xpi' && wallet.n === 1);
+  const match = recovered.find(
+    wallet => wallet.coin === 'xpi' && wallet.n === 1 && wallet.copayerId === creds.copayerId
+  );
   if (!match) throw new Error('Could not import this Lotus Recovery Code');
 
   let accountResponse;
@@ -229,9 +233,12 @@ async function materializeLotusRecoveryAccount(
       copayerId: match.copayerId,
       requestPrivKey: creds.requestPrivKey
     });
-  } catch {
+  } catch (err) {
+    const missingCopayer =
+      err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403);
+    if (!missingCopayer) throw err;
     const joined = await api.joinWallet(match.id, {
-      name: label,
+      name: memberName,
       coin: 'xpi',
       xPubKey: creds.xPubKey,
       requestPubKey: creds.requestPubKey
@@ -268,25 +275,32 @@ async function materializeLotusRecoveryAccount(
     })
   );
 
-  return walletFromResponse(accountResponse, match.copayerId, label, {
-    creds,
-    coinType: 10605,
-    seedId: seedIdForCredentials(creds),
-    walletName: label
-  });
+  return {
+    ...walletFromResponse(accountResponse, match.copayerId, memberName, {
+      creds,
+      coinType: 10605,
+      seedId: seedIdForCredentials(creds),
+      walletName: label
+    }),
+    copayerName: memberName
+  };
 }
 
 /** Import a Lotus-only wallet from a Vase Recovery Code or Recovery Shares. */
 export async function importLotusRecoveryWallet(
   recoveryInput: string,
-  walletLabel: string
+  walletLabel: string,
+  copayerName = walletLabel
 ): Promise<LocalAccount> {
   const creds = createCredentialsFromLotusRecovery(recoveryInput);
-  return materializeLotusRecoveryAccount(creds, walletLabel);
+  return materializeLotusRecoveryAccount(creds, walletLabel, copayerName);
 }
 
 /** Create a new Lotus-only wallet and return its Vase Recovery Code. */
-export async function createLotusRecoveryWallet(walletLabel: string): Promise<{
+export async function createLotusRecoveryWallet(
+  walletLabel: string,
+  copayerName = walletLabel
+): Promise<{
   account: LocalAccount;
   recoveryCode: string;
 }> {
@@ -294,7 +308,7 @@ export async function createLotusRecoveryWallet(walletLabel: string): Promise<{
   try {
     const recoveryCode = encodeLotusRecoveryCode(seed);
     const creds = createCredentialsFromLotusSeed(seed, recoveryCode);
-    const account = await materializeLotusRecoveryAccount(creds, walletLabel);
+    const account = await materializeLotusRecoveryAccount(creds, walletLabel, copayerName);
     return { account, recoveryCode };
   } finally {
     seed.fill(0);

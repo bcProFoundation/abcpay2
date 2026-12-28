@@ -52,7 +52,7 @@ export function CreateWalletPage() {
 
     try {
       if (data.coin === 'xpi') {
-        const created = await createLotusRecoveryWallet(data.name);
+        const created = await createLotusRecoveryWallet(data.name, data.copayerName);
         addWallet(created.account);
         setCreatedWalletId(created.account.id);
         setRecoveryCode(created.recoveryCode);

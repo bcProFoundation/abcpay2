@@ -255,7 +255,7 @@ export async function payPaymentRequest(opts: {
   };
 
   let mode: 'payjoin' | 'normal' = 'normal';
-  if (opts.payjoin && !record.tokenId) {
+  if (opts.payjoin && !record.tokenId && wallet.coin !== 'xpi' && !creds.lotusSeedHex) {
     const outcome = await startPayjoinSend({
       auth,
       creds,
@@ -362,7 +362,12 @@ export async function syncPaymentRequests(opts: {
         const paid = await verifyPaymentOnChain(record.coin, record, payload.txid);
         upsertPaymentRequest({ ...record, txid: payload.txid, status: paid ? 'paid' : 'claimed' });
         result.receipts += 1;
-      } else if (envelope.type === 'psbt' && opts.payjoinResponder) {
+      } else if (
+        envelope.type === 'psbt' &&
+        opts.payjoinResponder &&
+        wallet.coin !== 'xpi' &&
+        !creds.lotusSeedHex
+      ) {
         const sender = await fetchEnvelopeIdentity(auth, envelope.from);
         if (!verifyEnvelopeSignature(envelope, sender.requestPubKey)) continue;
         let payload: { proposalId?: string; expect?: string; psbt?: string };
