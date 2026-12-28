@@ -9,6 +9,7 @@ import {
 import { useNotifications } from '../context/NotificationContext';
 import { TokenIcon } from '../components/TokenIcon';
 import { SecuritySettingsSection } from '../components/SecuritySettingsSection';
+import { SeedSettingsSection } from '../components/SeedSettingsSection';
 import { API_URL } from '../lib/api';
 import { tokenLabel } from '../lib/token-format';
 
@@ -52,7 +53,7 @@ export function SettingsPage() {
 
       <div className="px-4 py-6 space-y-2">
         <SettingsItem label="Account server" value={API_URL} />
-        <SettingsItem label="Supported coins" value="XEC, DOGE" />
+        <SettingsItem label="Supported coins" value="XEC, DOGE, XPI" />
         <SettingsItem label="Version" value="0.2.0" />
 
         <div className="p-4 bg-[var(--abcpay-surface)] rounded-xl">
@@ -110,44 +111,6 @@ export function SettingsPage() {
         </Link>
 
         <SecuritySettingsSection />
-
-        <div className="p-4 bg-[var(--abcpay-surface)] rounded-xl">
-          <p className="font-medium mb-1">Tokens</p>
-          <p className="text-xs text-[var(--abcpay-muted)] mb-3">
-            App-level setting — applies to every Account in this app. Tokens are hidden by
-            default; tick the ones you want to show under each Account.
-          </p>
-          {knownTokens.length === 0 ? (
-            <p className="text-sm text-[var(--abcpay-muted)]">
-              No tokens held yet. Tokens you receive will appear here to opt in.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {knownTokens.map(token => (
-                <label
-                  key={token.tokenId}
-                  className="flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0 text-sm">
-                    <TokenIcon tokenId={token.tokenId} size={64} className="w-8 h-8" />
-                    <span className="truncate">
-                      {tokenLabel(token)}
-                      <span className="block text-xs text-[var(--abcpay-muted)] font-mono truncate">
-                        {token.tokenId.slice(0, 16)}…
-                      </span>
-                    </span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={isTokenVisible(tokenVisibility, token.tokenId)}
-                    onChange={e => setTokenVisible(token.tokenId, e.target.checked)}
-                    className="w-5 h-5 shrink-0"
-                  />
-                </label>
-              ))}
-            </div>
-          )}
-        </div>
 
         {seedWallets.map(wallet => (
           <div key={wallet.id} className="p-4 bg-[var(--abcpay-surface)] rounded-xl">
@@ -223,6 +186,46 @@ export function SettingsPage() {
             </details>
           );
         })}
+
+        <SeedSettingsSection />
+
+        <div className="p-4 bg-[var(--abcpay-surface)] rounded-xl">
+          <p className="font-medium mb-1">Tokens</p>
+          <p className="text-xs text-[var(--abcpay-muted)] mb-3">
+            App-level setting — applies to every Account in this app. Tokens are hidden by
+            default; tick the ones you want to show under each Account.
+          </p>
+          {knownTokens.length === 0 ? (
+            <p className="text-sm text-[var(--abcpay-muted)]">
+              No tokens held yet. Tokens you receive will appear here to opt in.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {knownTokens.map(token => (
+                <label
+                  key={token.tokenId}
+                  className="flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0 text-sm">
+                    <TokenIcon tokenId={token.tokenId} size={64} className="w-8 h-8" />
+                    <span className="truncate">
+                      {tokenLabel(token)}
+                      <span className="block text-xs text-[var(--abcpay-muted)] font-mono truncate">
+                        {token.tokenId.slice(0, 16)}…
+                      </span>
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={isTokenVisible(tokenVisibility, token.tokenId)}
+                    onChange={e => setTokenVisible(token.tokenId, e.target.checked)}
+                    className="w-5 h-5 shrink-0"
+                  />
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
