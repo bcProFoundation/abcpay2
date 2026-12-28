@@ -187,7 +187,7 @@ vi.mock('../db', () => ({
             returning: () => Promise<typeof items>;
           };
           promise.returning = async () => items;
-          return promise;
+          return Object.assign(promise, { onConflictDoNothing: () => promise });
         }
       };
     },

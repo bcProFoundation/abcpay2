@@ -94,7 +94,10 @@ export const addresses = pgTable('addresses', {
   type: varchar('type', { length: 10 }).notNull(),
   isChange: boolean('is_change').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
-});
+}, table => [
+  // One row per address: balance, UTXO, and history lookups count every row.
+  uniqueIndex('addresses_wallet_address_idx').on(table.walletId, table.address)
+]);
 
 export const txProposals = pgTable('tx_proposals', {
   id: uuid('id').primaryKey().defaultRandom(),

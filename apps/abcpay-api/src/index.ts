@@ -2,8 +2,15 @@ import { serve } from '@hono/node-server';
 import { createApp } from './routes';
 import { envelopeService } from './services/envelope.service';
 import { config } from './config';
+import { ensureUniqueWalletAddresses } from './db';
 
 const app = createApp();
+
+try {
+  await ensureUniqueWalletAddresses();
+} catch (err) {
+  console.warn('[cws] address uniqueness check failed:', (err as Error).message);
+}
 
 console.log(`Chronik Wallet Service starting on port ${config.port}`);
 console.log(

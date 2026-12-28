@@ -24,6 +24,16 @@ import { formatWalletId } from '../lib/wallet-id';
 import { addressMatchesDerivation } from '../lib/address-validation';
 import { notificationService } from './notification.service';
 
+/** Keep the first stored row for each address so a duplicate row is never counted twice. */
+export function uniqueAddressRows<T extends { address: string }>(rows: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return rows.filter(row => {
+    if (seen.has(row.address)) return false;
+    seen.add(row.address);
+    return true;
+  });
+}
+
 function generateWalletId(): string {
   const hex = randomBytes(16).toString('hex');
   return formatWalletId(hex);
@@ -702,7 +712,7 @@ export class WalletService {
     }
 
     if (toInsert.length > 0) {
-      await db.insert(addresses).values(toInsert);
+      await db.insert(addresses).values(toInsert).onConflictDoNothing();
     }
   }
 
@@ -742,7 +752,8 @@ export class WalletService {
       .limit(1);
     if (existing) return existing;
 
-    const [addr] = await db
+    // A concurrent request may have stored this address first.
+    await db
       .insert(addresses)
       .values({
         walletId,
@@ -754,14 +765,22 @@ export class WalletService {
         type: type ?? wallet.addressType,
         isChange
       })
-      .returning();
+      .onConflictDoNothing();
 
-    return { ...addr, redeemScript, scriptPubKey };
+    const [stored] = await db
+      .select()
+      .from(addresses)
+      .where(and(eq(addresses.walletId, walletId), eq(addresses.address, address)))
+      .limit(1);
+    if (!stored) throw new Error('Failed to store address');
+
+    return { ...stored, redeemScript, scriptPubKey };
   }
 
   async getWalletAddresses(walletId: string) {
     await this.ensureHistoricalAddresses(walletId);
-    return db.select().from(addresses).where(eq(addresses.walletId, walletId));
+    const rows = await db.select().from(addresses).where(eq(addresses.walletId, walletId));
+    return uniqueAddressRows(rows);
   }
 
   /** Chain watcher target: the chain plus every known address of the wallet. */

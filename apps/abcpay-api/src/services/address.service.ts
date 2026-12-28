@@ -1,7 +1,7 @@
 import { eq, and, desc } from 'drizzle-orm';
 import { db } from '../db';
 import { addresses } from '../db/schema';
-import { walletService } from './wallet.service';
+import { uniqueAddressRows, walletService } from './wallet.service';
 
 export class AddressService {
   async getMainAddresses(walletId: string, limit?: number) {
@@ -12,7 +12,7 @@ export class AddressService {
       .where(and(eq(addresses.walletId, walletId), eq(addresses.isChange, false)))
       .orderBy(desc(addresses.createdAt));
 
-    const rows = await query;
+    const rows = uniqueAddressRows(await query);
     const limited = limit ? rows.slice(0, limit) : rows;
 
     return limited.map(addr => ({
