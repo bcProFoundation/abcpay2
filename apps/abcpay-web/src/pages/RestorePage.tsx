@@ -8,6 +8,7 @@ import {
 import {
   createCredentials,
   isValidMnemonic,
+  looksLikeLotusRecoveryInput,
   restoreCandidatesForMnemonic,
   seedIdForCredentials,
   signDiscoverCandidateProof,
@@ -19,6 +20,7 @@ import {
 import { api } from '../lib/api';
 import { saveCredentials } from '../lib/credentials-store';
 import { persistJoinRecord } from '../lib/proposal-verify';
+import { importLotusRecoveryWallet } from '../lib/seed-accounts';
 import { decryptEncryptedBackupFile } from '../lib/vault';
 import {
   restoreCloudBackupWithPasskey,
@@ -67,9 +69,13 @@ export function RestorePage() {
     pinValue = '',
     includeEmpty = false
   ): Promise<LocalAccount[]> => {
+    if (looksLikeLotusRecoveryInput(rawPhrase)) {
+      return [await importLotusRecoveryWallet(rawPhrase, walletLabel)];
+    }
+
     const phrase = rawPhrase.trim().toLowerCase().replace(/\s+/g, ' ');
     if (!isValidMnemonic(phrase)) {
-      throw new Error('Invalid recovery phrase');
+      throw new Error('Invalid recovery phrase or Lotus Recovery Code');
     }
 
     // A seed is a Wallet. Derive every Account under it (XEC 1899/899/145
@@ -275,7 +281,9 @@ export function RestorePage() {
       });
       const allAccounts: LocalAccount[] = [];
       for (const seed of payload.seeds) {
-        const accounts = await recoverSeedAccounts(seed.mnemonic, seed.walletName || 'Restored');
+        const accounts = seed.recoveryCode
+          ? [await importLotusRecoveryWallet(seed.recoveryCode, seed.walletName || 'Restored')]
+          : await recoverSeedAccounts(seed.mnemonic, seed.walletName || 'Restored');
         allAccounts.push(...accounts);
       }
       setCloudPassword('');
@@ -299,7 +307,9 @@ export function RestorePage() {
       const { payload } = await restoreCloudBackupWithPasskey({ handle: cloudHandle });
       const allAccounts: LocalAccount[] = [];
       for (const seed of payload.seeds) {
-        const accounts = await recoverSeedAccounts(seed.mnemonic, seed.walletName || 'Restored');
+        const accounts = seed.recoveryCode
+          ? [await importLotusRecoveryWallet(seed.recoveryCode, seed.walletName || 'Restored')]
+          : await recoverSeedAccounts(seed.mnemonic, seed.walletName || 'Restored');
         allAccounts.push(...accounts);
       }
       finishRestore(allAccounts);
@@ -341,7 +351,9 @@ export function RestorePage() {
       const payload = await decryptEncryptedBackupFile(fileText, filePassword);
       const allAccounts: LocalAccount[] = [];
       for (const seed of payload.seeds) {
-        const accounts = await recoverSeedAccounts(seed.mnemonic, seed.walletName || 'Restored');
+        const accounts = seed.recoveryCode
+          ? [await importLotusRecoveryWallet(seed.recoveryCode, seed.walletName || 'Restored')]
+          : await recoverSeedAccounts(seed.mnemonic, seed.walletName || 'Restored');
         allAccounts.push(...accounts);
       }
       setFilePassword('');
@@ -410,7 +422,7 @@ export function RestorePage() {
         <div className="grid grid-cols-3 gap-1.5 p-1 bg-[var(--abcpay-surface)] rounded-xl">
           {(
             [
-              ['seed', 'Seed Phrase'],
+              ['seed', 'Seed / Code'],
               ['cloud', 'Cloud Backup'],
               ['file', 'Backup File']
             ] as const
@@ -438,15 +450,15 @@ export function RestorePage() {
         <form onSubmit={onSeedSubmit} className="px-4 py-6 space-y-5">
           <p className="text-sm text-[var(--abcpay-muted)]">
             Import a 12-word seed phrase from AbcPay, <strong>Cashtab</strong>, RaiPay, or any
-            standard BIP39 wallet. We recover all Accounts in the AbcPay database{' '}
-            <strong>and</strong> scan the blockchain across every supported path (XEC 1899, 899,
-            145, DOGE 3 and Lotus v2) — including seeds not yet in AbcPay. Private keys stay on this device.
+            standard BIP39 wallet. A Lotus v2 Recovery Code or Recovery Shares restore a
+            Lotus-only wallet. Seed imports recover every supported path (XEC 1899, 899, 145,
+            DOGE 3 and Lotus v2). Private keys stay on this device.
           </p>
           <textarea
             value={mnemonic}
             onChange={e => setMnemonic(e.target.value)}
             rows={4}
-            placeholder="twelve words …"
+            placeholder="twelve words, or a Lotus Recovery Code …"
             className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
           />
           <input

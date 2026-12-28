@@ -1,4 +1,5 @@
 import {
+  envelopeIdentityFromCredentials,
   envelopeIdentityFromMnemonic,
   signIdentityRegistration,
   signRequestV5
@@ -52,10 +53,13 @@ export async function fetchEnvelopeIdentity(
 export async function announceEnvelopeIdentity(opts: {
   auth: AuthContext;
   mnemonic: string;
+  lotusSeedHex?: string;
   requestPubKey: string;
   label?: string;
 }): Promise<EnvelopeIdentityInfo> {
-  const identity = envelopeIdentityFromMnemonic(opts.mnemonic);
+  const identity = opts.lotusSeedHex
+    ? envelopeIdentityFromCredentials({ mnemonic: opts.mnemonic, lotusSeedHex: opts.lotusSeedHex })
+    : envelopeIdentityFromMnemonic(opts.mnemonic);
   const encryptionPubKey = identity.pubKeyHex;
   return v5Request<EnvelopeIdentityInfo>(opts.auth, 'POST', '/v5/identities/', {
     identityKey: identity.pubKeyHex,

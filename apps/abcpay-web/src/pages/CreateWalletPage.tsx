@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { COIN_CONFIGS, supportedCoins } from '@bcpros/abcpay-models';
 import { createWalletWithBwc } from '../lib/bwc';
 import { saveCredentials } from '../lib/credentials-store';
+import { createLotusRecoveryWallet } from '../lib/seed-accounts';
 import { useWallets, walletFromBwc } from '../context/WalletContext';
 
 const createWalletSchema = z.object({
@@ -26,6 +27,7 @@ export function CreateWalletPage() {
   const [loading, setLoading] = useState(false);
   const [joinSecret, setJoinSecret] = useState('');
   const [createdWalletId, setCreatedWalletId] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
 
   const { control, handleSubmit, watch, setValue } = useForm<CreateWalletForm>({
     resolver: zodResolver(createWalletSchema),
@@ -46,8 +48,17 @@ export function CreateWalletPage() {
     setLoading(true);
     setError('');
     setJoinSecret('');
+    setRecoveryCode('');
 
     try {
+      if (data.coin === 'xpi') {
+        const created = await createLotusRecoveryWallet(data.name);
+        addWallet(created.account);
+        setCreatedWalletId(created.account.id);
+        setRecoveryCode(created.recoveryCode);
+        return;
+      }
+
       const m = data.isMultisig ? data.m : 1;
       const n = data.isMultisig ? data.n : 1;
 
@@ -89,6 +100,33 @@ export function CreateWalletPage() {
     }
   };
 
+  if (recoveryCode) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-8">
+        <h1 className="text-lg font-medium text-center mb-4">Lotus Wallet Created</h1>
+        <p className="text-sm text-[var(--abcpay-muted)] mb-4">
+          This Lotus wallet uses a Recovery Code, not a 12-word seed. Write it down offline.
+          It restores only Lotus v2 in AbcPay.
+        </p>
+        <div className="p-4 bg-[var(--abcpay-surface)] rounded-xl font-mono text-xs break-all mb-6">
+          {recoveryCode}
+        </div>
+        <button
+          onClick={() => navigator.clipboard.writeText(recoveryCode)}
+          className="w-full py-3 mb-3 bg-[var(--abcpay-surface)] rounded-xl font-medium hover:bg-[var(--abcpay-surface-2)]"
+        >
+          Copy Recovery Code
+        </button>
+        <button
+          onClick={() => navigate(`/wallet/${createdWalletId}`)}
+          className="w-full py-4 bg-[var(--abcpay-accent)] rounded-xl font-medium"
+        >
+          Go to Account
+        </button>
+      </div>
+    );
+  }
+
   if (joinSecret) {
     return (
       <div className="max-w-lg mx-auto px-4 py-8">
@@ -123,8 +161,8 @@ export function CreateWalletPage() {
 
       <form onSubmit={handleSubmit(onSubmit)} className="px-4 py-6 space-y-5">
         <p className="text-sm text-[var(--abcpay-muted)]">
-          Creates a new Wallet (a fresh seed) with its first Account below. The Account is
-          identified by its derivation path and coin.
+          Creates a new Wallet with its first Account below. eCash and Dogecoin use a 12-word
+          seed. Lotus v2 uses a Recovery Code and stays Lotus-only.
         </p>
         <Field label="Account Name" name="name" control={control} placeholder="My Account" />
         <Field label="Your Name" name="copayerName" control={control} placeholder="Alice" />

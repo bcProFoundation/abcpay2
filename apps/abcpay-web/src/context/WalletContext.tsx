@@ -6,6 +6,8 @@ import {
   accountLabel,
   accountPathFor,
   createCredentials,
+  createCredentialsFromLotusSeed,
+  hexToBytes,
   DEFAULT_TOKEN_VISIBILITY,
   formatFiatUsd,
   groupAccountsByWallet,
@@ -354,7 +356,24 @@ function parseStoredCredentials(walletId: string, wallets: LocalWallet[]): Store
     // only depends on this key (m/1'/0) + copayerId, so a record saved by an
     // older build with a mismatched request key would fail every signed
     // balance request (and silently show 0) even though the seed is correct.
-    if (stored.keys.mnemonic) {
+    if (stored.keys.lotusSeedHex) {
+      try {
+        const derived = createCredentialsFromLotusSeed(
+          hexToBytes(stored.keys.lotusSeedHex),
+          stored.keys.recoveryCode
+        );
+        if (
+          derived.requestPubKey !== stored.keys.requestPubKey ||
+          derived.requestPrivKey !== stored.keys.requestPrivKey
+        ) {
+          stored.keys.requestPubKey = derived.requestPubKey;
+          stored.keys.requestPrivKey = derived.requestPrivKey;
+          dirty = true;
+        }
+      } catch {
+        // Keep stored keys if the Lotus seed cannot be re-derived.
+      }
+    } else if (stored.keys.mnemonic) {
       try {
         const derived = createCredentials({ coin, mnemonic: stored.keys.mnemonic });
         if (

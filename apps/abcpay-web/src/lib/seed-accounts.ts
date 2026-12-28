@@ -1,13 +1,19 @@
 import { defaultWalletCoinType, type SupportedCoin } from '@bcpros/abcpay-models';
 import {
   createCredentials,
+  createCredentialsFromLotusRecovery,
+  createCredentialsFromLotusSeed,
+  encodeLotusRecoveryCode,
+  generateLotusSeed,
   isValidMnemonic,
+  looksLikeLotusRecoveryInput,
   restoreCandidatesForMnemonic,
   seedIdForCredentials,
   signDiscoverCandidateProof,
   signMessage,
   singleSigRestoreCandidatesForMnemonic,
-  sortAccounts
+  sortAccounts,
+  type WalletCredentials
 } from '@bcpros/abcpay-wallet-core';
 import { api } from './api';
 import { saveCredentials } from './credentials-store';
@@ -82,7 +88,9 @@ async function materializeRecoveredAccounts(
           walletPrivKey: effectiveCreds.walletPrivKey,
           walletPubKey: effectiveCreds.walletPubKey,
           coinType: effectiveCreds.coinType ?? info.coinType,
-          accountPath: effectiveCreds.accountPath
+          accountPath: effectiveCreds.accountPath,
+          recoveryCode: effectiveCreds.recoveryCode,
+          lotusSeedHex: effectiveCreds.lotusSeedHex
         }
       })
     );
@@ -180,4 +188,119 @@ export async function enableCoinForSeed(opts: {
   ]);
   if (!account) throw new Error(`Could not enable ${opts.coin.toUpperCase()} for this seed`);
   return { ...account, walletName: label };
+}
+
+async function materializeLotusRecoveryAccount(
+  creds: WalletCredentials,
+  walletLabel: string
+): Promise<LocalAccount> {
+  const label = walletLabel.trim() || 'Lotus';
+  const recovered = (
+    await api.recoverWallets({
+      copayerIds: [creds.copayerId],
+      xPubKeys: [creds.xPubKey],
+      requestPubKeys: [seedIdForCredentials(creds)],
+      discoverCandidates: [
+        {
+          coin: 'xpi',
+          coinType: 10605,
+          xPubKey: creds.xPubKey,
+          requestPubKey: creds.requestPubKey,
+          walletPubKey: creds.walletPubKey,
+          name: label,
+          copayerName: label,
+          copayerSignature: signMessage(
+            [label, creds.xPubKey, creds.requestPubKey].join('|'),
+            creds.walletPrivKey
+          ),
+          ownershipProof: signDiscoverCandidateProof(creds)
+        }
+      ],
+      includeEmptyPaths: true
+    })
+  ).wallets;
+  const match = recovered.find(wallet => wallet.coin === 'xpi' && wallet.n === 1);
+  if (!match) throw new Error('Could not import this Lotus Recovery Code');
+
+  let accountResponse;
+  try {
+    accountResponse = await api.getWallet({
+      walletId: match.id,
+      copayerId: match.copayerId,
+      requestPrivKey: creds.requestPrivKey
+    });
+  } catch {
+    const joined = await api.joinWallet(match.id, {
+      name: label,
+      coin: 'xpi',
+      xPubKey: creds.xPubKey,
+      requestPubKey: creds.requestPubKey
+    });
+    accountResponse = 'wallet' in joined ? joined.wallet : joined;
+  }
+
+  persistJoinRecord(match.id, [
+    creds.xPubKey,
+    ...(accountResponse.copayers ?? []).map(c => c.xPubKey)
+  ]);
+  await saveCredentials(
+    match.id,
+    JSON.stringify({
+      walletId: match.id,
+      copayerId: match.copayerId,
+      coin: 'xpi',
+      m: accountResponse.m,
+      n: accountResponse.n,
+      keys: {
+        mnemonic: '',
+        recoveryCode: creds.recoveryCode,
+        lotusSeedHex: creds.lotusSeedHex,
+        xPrivKey: creds.xPrivKey,
+        xPubKey: creds.xPubKey,
+        requestPrivKey: creds.requestPrivKey,
+        requestPubKey: creds.requestPubKey,
+        copayerId: match.copayerId,
+        walletPrivKey: creds.walletPrivKey,
+        walletPubKey: creds.walletPubKey,
+        coinType: 10605,
+        accountPath: creds.accountPath
+      }
+    })
+  );
+
+  return walletFromResponse(accountResponse, match.copayerId, label, {
+    creds,
+    coinType: 10605,
+    seedId: seedIdForCredentials(creds),
+    walletName: label
+  });
+}
+
+/** Import a Lotus-only wallet from a Vase Recovery Code or Recovery Shares. */
+export async function importLotusRecoveryWallet(
+  recoveryInput: string,
+  walletLabel: string
+): Promise<LocalAccount> {
+  const creds = createCredentialsFromLotusRecovery(recoveryInput);
+  return materializeLotusRecoveryAccount(creds, walletLabel);
+}
+
+/** Create a new Lotus-only wallet and return its Vase Recovery Code. */
+export async function createLotusRecoveryWallet(walletLabel: string): Promise<{
+  account: LocalAccount;
+  recoveryCode: string;
+}> {
+  const seed = generateLotusSeed();
+  try {
+    const recoveryCode = encodeLotusRecoveryCode(seed);
+    const creds = createCredentialsFromLotusSeed(seed, recoveryCode);
+    const account = await materializeLotusRecoveryAccount(creds, walletLabel);
+    return { account, recoveryCode };
+  } finally {
+    seed.fill(0);
+  }
+}
+
+export function isLotusRecoveryInput(text: string): boolean {
+  return looksLikeLotusRecoveryInput(text);
 }
