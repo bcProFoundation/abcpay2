@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { supportedCoins } from '@bcpros/abcpay-models';
+import { mnemonicCoins } from '@bcpros/abcpay-models';
 import { joinWalletWithBwc } from '../lib/bwc';
 import { saveCredentials } from '../lib/credentials-store';
 import { useWallets, walletFromBwc } from '../context/WalletContext';
@@ -11,7 +11,7 @@ import { useWallets, walletFromBwc } from '../context/WalletContext';
 const joinWalletSchema = z.object({
   secret: z.string().min(1, 'Invitation secret is required'),
   name: z.string().min(1, 'Your name is required'),
-  coin: z.enum(supportedCoins)
+  coin: z.enum(mnemonicCoins)
 });
 
 type JoinWalletForm = z.infer<typeof joinWalletSchema>;
@@ -125,7 +125,7 @@ export function JoinWalletPage() {
                 {...field}
                 className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 focus:border-[var(--abcpay-accent)] outline-none"
               >
-                {supportedCoins.map(c => (
+                {mnemonicCoins.map(c => (
                   <option key={c} value={c}>
                     {c.toUpperCase()}
                   </option>

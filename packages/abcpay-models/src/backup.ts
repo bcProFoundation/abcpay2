@@ -170,5 +170,7 @@ export interface EncryptedSeedPayload {
     seedId: string;
     walletName: string;
     mnemonic: string;
+    /** Lotus-only Vase Recovery Code. Present when this Wallet has no 12-word seed. */
+    recoveryCode?: string;
   }>;
 }

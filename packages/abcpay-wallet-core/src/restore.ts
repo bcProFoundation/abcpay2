@@ -48,7 +48,10 @@ export interface AccountDescriptor {
 /** @deprecated Use AccountDescriptor */
 export type RestoreAccountDescriptor = AccountDescriptor;
 
-/** Every Account (derivation variant) a single Wallet (seed) can hold. */
+/**
+ * Every Account (derivation variant) a single mnemonic Wallet (seed) can hold.
+ * Lotus v2 is excluded: it is derived only from a Recovery Code.
+ */
 export function restoreAccountDescriptors(): AccountDescriptor[] {
   const out: AccountDescriptor[] = [];
   for (const isMultisig of [false, true]) {
@@ -69,17 +72,13 @@ export function restoreAccountDescriptors(): AccountDescriptor[] {
       accountPath: `m/${isMultisig ? 48 : 44}'/${COIN_CONFIGS.doge.bip44CoinType}'/0'`
     });
   }
-  out.push({
-    coin: 'xpi',
-    coinType: COIN_CONFIGS.xpi.bip44CoinType,
-    isMultisig: false,
-    accountPath: `m/44'/${COIN_CONFIGS.xpi.bip44CoinType}'/0'`
-  });
   return out;
 }
 
 /** Whether `(coin, coinType)` is one of the supported single-sig BIP44 derivation paths. */
 export function isSupportedSingleSigPath(coin: SupportedCoin, coinType: number): boolean {
+  // Lotus v2 Recovery Code wallets still discover this path on the server.
+  if (coin === 'xpi') return coinType === COIN_CONFIGS.xpi.bip44CoinType;
   return restoreAccountDescriptors().some(
     d => !d.isMultisig && d.coin === coin && d.coinType === coinType
   );

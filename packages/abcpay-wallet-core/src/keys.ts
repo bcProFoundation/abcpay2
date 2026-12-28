@@ -3,7 +3,7 @@ import { generateMnemonic, mnemonicToSeedSync, validateMnemonic } from '@scure/b
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import type { SupportedCoin } from '@bcpros/abcpay-models';
-import { defaultWalletCoinType } from '@bcpros/abcpay-models';
+import { defaultWalletCoinType, isMnemonicCoin } from '@bcpros/abcpay-models';
 import { bytesToHex, hexToBytes, utf8ToBytes } from './bytes';
 import { sha256Hex } from './hash';
 import { getRootPath } from './derivation';
@@ -20,6 +20,10 @@ export interface WalletCredentials {
   accountPath: string;
   coin: SupportedCoin;
   coinType?: number;
+  /** Vase Recovery Code for a Lotus-only wallet. Absent on 12-word seed wallets. */
+  recoveryCode?: string;
+  /** 32-byte Lotus master seed, hex. Present only on Recovery Code wallets. */
+  lotusSeedHex?: string;
 }
 
 export function generateWalletMnemonic(): string {
@@ -45,7 +49,13 @@ export function envelopeIdentityFromMnemonic(mnemonic: string): {
   if (!isValidMnemonic(trimmed)) {
     throw new Error('Invalid mnemonic phrase');
   }
-  const seed = mnemonicToSeedSync(trimmed);
+  return envelopeIdentityFromMasterSeed(mnemonicToSeedSync(trimmed));
+}
+
+export function envelopeIdentityFromMasterSeed(seed: Uint8Array): {
+  privKeyHex: string;
+  pubKeyHex: string;
+} {
   const master = HDKey.fromMasterSeed(seed);
   const key = master.derive(ENVELOPE_IDENTITY_PATH);
   if (!key.privateKey || !key.publicKey) {
@@ -57,6 +67,15 @@ export function envelopeIdentityFromMnemonic(mnemonic: string): {
   };
 }
 
+export function envelopeIdentityFromCredentials(
+  creds: Pick<WalletCredentials, 'mnemonic' | 'lotusSeedHex'>
+): { privKeyHex: string; pubKeyHex: string } {
+  if (creds.lotusSeedHex) {
+    return envelopeIdentityFromMasterSeed(hexToBytes(creds.lotusSeedHex));
+  }
+  return envelopeIdentityFromMnemonic(creds.mnemonic);
+}
+
 export function createCredentials(opts: {
   coin: SupportedCoin;
   mnemonic?: string;
@@ -65,13 +84,38 @@ export function createCredentials(opts: {
   usePurpose48?: boolean;
   coinType?: number;
 }): WalletCredentials {
+  if (!isMnemonicCoin(opts.coin)) {
+    throw new Error('Lotus v2 wallets use a Recovery Code');
+  }
   const mnemonic = (opts.mnemonic ?? generateWalletMnemonic()).trim();
   if (!isValidMnemonic(mnemonic)) {
     throw new Error('Invalid mnemonic phrase');
   }
 
   const seed = mnemonicToSeedSync(mnemonic);
-  const master = HDKey.fromMasterSeed(seed);
+  return credentialsFromMasterSeed({
+    seed,
+    mnemonic,
+    coin: opts.coin,
+    account: opts.account,
+    isMultisig: opts.isMultisig,
+    usePurpose48: opts.usePurpose48,
+    coinType: opts.coinType
+  });
+}
+
+export function credentialsFromMasterSeed(opts: {
+  seed: Uint8Array;
+  mnemonic?: string;
+  coin: SupportedCoin;
+  account?: number;
+  isMultisig?: boolean;
+  usePurpose48?: boolean;
+  coinType?: number;
+  recoveryCode?: string;
+  lotusSeedHex?: string;
+}): WalletCredentials {
+  const master = HDKey.fromMasterSeed(opts.seed);
   const isMultisig = (opts.isMultisig ?? false) || (opts.usePurpose48 ?? false);
   const accountPath = getRootPath({
     coin: opts.coin,
@@ -96,7 +140,7 @@ export function createCredentials(opts: {
   const parsedCoinType = Number(accountPath.split('/')[2]?.replace(/'/g, ''));
   const coinType = opts.coinType ?? (Number.isFinite(parsedCoinType) ? parsedCoinType : undefined);
   return {
-    mnemonic,
+    mnemonic: opts.mnemonic ?? '',
     xPrivKey: account.privateExtendedKey,
     xPubKey,
     requestPrivKey: bytesToHex(request.privateKey),
@@ -106,7 +150,9 @@ export function createCredentials(opts: {
     copayerId: copayerIdFromXpub(opts.coin, xPubKey),
     accountPath,
     coin: opts.coin,
-    coinType
+    coinType,
+    recoveryCode: opts.recoveryCode,
+    lotusSeedHex: opts.lotusSeedHex
   };
 }
 

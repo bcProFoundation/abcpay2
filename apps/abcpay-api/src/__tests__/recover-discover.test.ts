@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createCredentials,
+  createCredentialsFromLotusSeed,
   seedIdForCredentials,
   signDiscoverCandidateProof,
   signMessage,
@@ -339,8 +340,78 @@ describe('POST /v1/wallets/recover/ with on-chain Cashtab & supported-path disco
     const json = await res.json();
     expect(json.wallets.map((w: { coin: string; coinType: number }) => `${w.coin}:${w.coinType}`)).toEqual([
       'xec:1899',
-      'doge:3',
-      'xpi:10605'
+      'doge:3'
+    ]);
+  });
+
+  it('discovers a Lotus v2 Recovery Code account and ignores legacy Lotus on mnemonic seeds', async () => {
+    const app = createApp();
+    walletService.setOnChainScanner(async () => ({
+      hasActivity: false,
+      receiveAddressIndex: 0,
+      changeAddressIndex: 0,
+      highestUsedReceive: -1,
+      highestUsedChange: -1
+    }));
+
+    const lotus = createCredentialsFromLotusSeed(new Uint8Array(32).fill(7));
+    const lotusRes = await app.request('/cws/api/v1/wallets/recover/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        copayerIds: [lotus.copayerId],
+        xPubKeys: [lotus.xPubKey],
+        requestPubKeys: [seedIdForCredentials(lotus)],
+        discoverCandidates: [
+          {
+            coin: 'xpi',
+            coinType: 10605,
+            xPubKey: lotus.xPubKey,
+            requestPubKey: lotus.requestPubKey,
+            walletPubKey: lotus.walletPubKey,
+            name: 'Lotus',
+            copayerName: 'Lotus',
+            copayerSignature: signMessage(
+              ['Lotus', lotus.xPubKey, lotus.requestPubKey].join('|'),
+              lotus.walletPrivKey
+            ),
+            ownershipProof: signDiscoverCandidateProof(lotus)
+          }
+        ],
+        includeEmptyPaths: true
+      })
+    });
+    expect(lotusRes.status).toBe(200);
+    const lotusJson = await lotusRes.json();
+    expect(lotusJson.wallets).toHaveLength(1);
+    expect(lotusJson.wallets[0]).toMatchObject({ coin: 'xpi', coinType: 10605 });
+
+    const candidates = buildDiscoverCandidates(CASHTAB_MNEMONIC, 'Legacy');
+    const requestPubKey = candidates[0]!.requestPubKey;
+    const stored = mockState.wallets.get(lotusJson.wallets[0].id)!;
+    mockState.wallets.set('legacy-xpi', { ...stored, walletId: 'legacy-xpi' });
+    mockState.copayers.set('legacy-xpi-copayer', {
+      copayerId: 'legacy-xpi-copayer',
+      walletId: 'legacy-xpi',
+      name: 'Legacy',
+      xPubKey: lotus.xPubKey,
+      requestPubKey
+    });
+    mockState.lookups.set('legacy-xpi-copayer', {
+      copayerId: 'legacy-xpi-copayer',
+      walletId: 'legacy-xpi'
+    });
+
+    const res = await app.request('/cws/api/v1/wallets/recover/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestPubKeys: [requestPubKey], discoverCandidates: candidates })
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.wallets.map((w: { coin: string; coinType: number }) => `${w.coin}:${w.coinType}`)).toEqual([
+      'xec:1899',
+      'doge:3'
     ]);
   });
 
@@ -467,7 +538,7 @@ describe('POST /v1/wallets/recover/ with on-chain Cashtab & supported-path disco
     const paths = json.wallets
       .map((w: { coin: string; coinType: number }) => `${w.coin}:${w.coinType}`)
       .sort();
-    expect(paths).toEqual(['doge:3', 'xec:145', 'xec:1899', 'xec:899', 'xpi:10605']);
+    expect(paths).toEqual(['doge:3', 'xec:145', 'xec:1899', 'xec:899']);
   });
 
   it('rejects unsupported single-sig coinType with 400', async () => {

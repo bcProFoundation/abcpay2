@@ -18,6 +18,7 @@
     "@bcpros/abcpay-models": "workspace:*",
     "@givelotus/chronik-client": "0.2.0",
     "@givelotus/nakamoto": "0.3.1",
+    "@givelotus/recovery-code": "0.2.0",
     "@noble/curves": "^1.8.1",
     "@noble/hashes": "^1.7.1",
     "@scure/base": "^1.2.4",

@@ -152,6 +152,9 @@ importers:
       '@givelotus/nakamoto':
         specifier: 0.3.1
         version: 0.3.1
+      '@givelotus/recovery-code':
+        specifier: 0.2.0
+        version: 0.2.0
       '@noble/curves':
         specifier: ^1.8.1
         version: 1.9.7
@@ -877,6 +880,10 @@ packages:
 
   '@givelotus/nakamoto@0.3.1':
     resolution: {integrity: sha512-Moj7FkATsuD7gG/sb2ARK3HVcTWSw25jsgEsAJSElg/XoUf6YEQya47ZTha6nJGwbvP8OfDqCIl606HSQ68euQ==}
+
+  '@givelotus/recovery-code@0.2.0':
+    resolution: {integrity: sha512-He6UlE3kWLEEMIKq5n31k8do1WUF8QqUnVxh7UUkC9LBMjlzF6En8k0ZPdkzT0bzK2JarLWeEPnYV3cD96sG2g==}
+    engines: {node: '>=22.18'}
 
   '@hono/node-server@1.19.17':
     resolution: {integrity: sha512-dSneS5qhiauZWGDCeK4o695Xd9nUNjviSZCMQrj10eetr8Uln1ucn6bbphOM6UynAMMtNIzZNSpL9vnASJwrPQ==}
@@ -4541,6 +4548,10 @@ snapshots:
   '@givelotus/nakamoto@0.3.1':
     dependencies:
       '@noble/curves': 1.9.1
+      '@noble/hashes': 1.8.0
+
+  '@givelotus/recovery-code@0.2.0':
+    dependencies:
       '@noble/hashes': 1.8.0
 
   '@hono/node-server@1.19.17(hono@4.13.5)':

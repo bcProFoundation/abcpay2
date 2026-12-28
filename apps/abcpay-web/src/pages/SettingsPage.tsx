@@ -162,11 +162,15 @@ export function SettingsPage() {
           const creds = first ? credentialsFor(first.id) : undefined;
           return (
             <details key={wallet.id} className="p-4 bg-[var(--abcpay-surface)] rounded-xl">
-              <summary className="cursor-pointer font-medium">Wallet backup (seed)</summary>
+              <summary className="cursor-pointer font-medium">
+                {creds?.recoveryCode ? 'Wallet backup (Recovery Code)' : 'Wallet backup (seed)'}
+              </summary>
               <p className="text-xs text-[var(--abcpay-muted)] mt-2 font-mono">
                 {walletDisplayId(wallet.id)}
               </p>
-              {creds ? (
+              {creds?.recoveryCode ? (
+                <p className="mt-3 font-mono text-xs leading-6 break-all">{creds.recoveryCode}</p>
+              ) : creds?.mnemonic ? (
                 <p className="mt-3 font-mono text-xs leading-6">{creds.mnemonic}</p>
               ) : (
                 <p className="mt-3 text-sm text-[var(--abcpay-muted)]">No keys stored on this device.</p>

@@ -1,7 +1,7 @@
 import type { WalletResponse } from '@bcpros/abcpay-models';
 import {
   chainFromCoin,
-  envelopeIdentityFromMnemonic,
+  envelopeIdentityFromCredentials,
   getTxOutputs,
   openEnvelope,
   parsePsbt,
@@ -109,10 +109,11 @@ export async function createPaymentRequest(opts: {
   memo?: string;
   expiresInSeconds?: number;
 }): Promise<PaymentRequestRecord> {
-  const identity = envelopeIdentityFromMnemonic(opts.creds.mnemonic);
+  const identity = envelopeIdentityFromCredentials(opts.creds);
   await announceEnvelopeIdentity({
     auth: opts.auth,
     mnemonic: opts.creds.mnemonic,
+    lotusSeedHex: opts.creds.lotusSeedHex,
     requestPubKey: opts.creds.requestPubKey
   });
   const payer = await fetchEnvelopeIdentity(opts.auth, opts.payerIdentityKey);
@@ -170,7 +171,7 @@ export async function sendPaymentReceipt(opts: {
   txid: string;
   proposalId?: string;
 }): Promise<void> {
-  const identity = envelopeIdentityFromMnemonic(opts.creds.mnemonic);
+  const identity = envelopeIdentityFromCredentials(opts.creds);
   const recipient = await fetchEnvelopeIdentity(opts.auth, opts.record.counterpartyIdentity);
   if (!recipient.encryptionPubKey) return;
   const envelope = await sealEnvelope({
@@ -254,7 +255,7 @@ export async function payPaymentRequest(opts: {
   };
 
   let mode: 'payjoin' | 'normal' = 'normal';
-  if (opts.payjoin && !record.tokenId) {
+  if (opts.payjoin && !record.tokenId && wallet.coin !== 'xpi' && !creds.lotusSeedHex) {
     const outcome = await startPayjoinSend({
       auth,
       creds,
@@ -311,7 +312,7 @@ export async function syncPaymentRequests(opts: {
 }): Promise<SyncResult> {
   const { auth, creds, wallet } = opts;
   const result: SyncResult = { incoming: 0, receipts: 0, reconciled: 0, payjoinResponded: 0 };
-  const identity = envelopeIdentityFromMnemonic(creds.mnemonic);
+  const identity = envelopeIdentityFromCredentials(creds);
   const decode = (bytes: Uint8Array) => JSON.parse(new TextDecoder().decode(bytes));
   const envelopes = await listPendingEnvelopes(auth);
 
@@ -361,7 +362,12 @@ export async function syncPaymentRequests(opts: {
         const paid = await verifyPaymentOnChain(record.coin, record, payload.txid);
         upsertPaymentRequest({ ...record, txid: payload.txid, status: paid ? 'paid' : 'claimed' });
         result.receipts += 1;
-      } else if (envelope.type === 'psbt' && opts.payjoinResponder) {
+      } else if (
+        envelope.type === 'psbt' &&
+        opts.payjoinResponder &&
+        wallet.coin !== 'xpi' &&
+        !creds.lotusSeedHex
+      ) {
         const sender = await fetchEnvelopeIdentity(auth, envelope.from);
         if (!verifyEnvelopeSignature(envelope, sender.requestPubKey)) continue;
         let payload: { proposalId?: string; expect?: string; psbt?: string };

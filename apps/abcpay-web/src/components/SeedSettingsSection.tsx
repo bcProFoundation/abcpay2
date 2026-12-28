@@ -1,19 +1,34 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { COIN_CONFIGS, supportedCoins, type SupportedCoin } from '@bcpros/abcpay-models';
+import { COIN_CONFIGS, mnemonicCoins, type SupportedCoin } from '@bcpros/abcpay-models';
 import { CoinIcon } from './ui';
 import { useWallets, type SeedWallet } from '../context/WalletContext';
-import { enableCoinForSeed, importSeedAccounts } from '../lib/seed-accounts';
+import {
+  enableCoinForSeed,
+  importLotusRecoveryWallet,
+  importSeedAccounts,
+  isLotusRecoveryInput
+} from '../lib/seed-accounts';
 
 function mnemonicForSeed(
   wallet: SeedWallet,
-  credentialsFor: (accountId: string) => { mnemonic?: string } | undefined
+  credentialsFor: (accountId: string) => { mnemonic?: string; lotusSeedHex?: string } | undefined
 ): string | undefined {
   for (const account of wallet.accounts) {
     const mnemonic = credentialsFor(account.id)?.mnemonic;
     if (mnemonic) return mnemonic;
   }
   return undefined;
+}
+
+function isLotusRecoveryWallet(
+  wallet: SeedWallet,
+  credentialsFor: (accountId: string) => { lotusSeedHex?: string; recoveryCode?: string } | undefined
+): boolean {
+  return wallet.accounts.some(account => {
+    const creds = credentialsFor(account.id);
+    return Boolean(creds?.lotusSeedHex || creds?.recoveryCode);
+  });
 }
 
 export function SeedSettingsSection() {
@@ -34,6 +49,14 @@ export function SeedSettingsSection() {
     setImportError('');
     setImportMsg('');
     try {
+      if (isLotusRecoveryInput(phrase)) {
+        const account = await importLotusRecoveryWallet(phrase, walletName || 'Lotus');
+        addAccounts([account]);
+        setPhrase('');
+        setWalletName('');
+        setImportMsg('Added a Lotus-only wallet from the Recovery Code.');
+        return;
+      }
       const accounts = await importSeedAccounts(phrase, walletName || 'Imported', true);
       addAccounts(accounts);
       setPhrase('');
@@ -49,6 +72,10 @@ export function SeedSettingsSection() {
   };
 
   const onEnableCoin = async (wallet: SeedWallet, coin: SupportedCoin) => {
+    if (isLotusRecoveryWallet(wallet, credentialsFor)) {
+      setCoinError('A Lotus Recovery Code wallet supports Lotus v2 only.');
+      return;
+    }
     const mnemonic = mnemonicForSeed(wallet, credentialsFor);
     if (!mnemonic) {
       setCoinError('This seed is not available on this device, so coins cannot be enabled.');
@@ -77,8 +104,8 @@ export function SeedSettingsSection() {
       <div className="p-4 bg-[var(--abcpay-surface)] rounded-xl space-y-3">
         <p className="font-medium">Add a new seed</p>
         <p className="text-xs text-[var(--abcpay-muted)]">
-          Create a fresh seed, or import another 12-word phrase. Existing Wallets stay on this
-          device.
+          Create a fresh seed, import a 12-word phrase, or import a Lotus Recovery Code.
+          Existing Wallets stay on this device.
         </p>
         <Link
           to="/create-wallet"
@@ -91,7 +118,7 @@ export function SeedSettingsSection() {
             value={phrase}
             onChange={e => setPhrase(e.target.value)}
             rows={3}
-            placeholder="twelve words …"
+            placeholder="twelve words, or a Lotus Recovery Code …"
             className="w-full px-4 py-3 bg-[var(--abcpay-bg)] rounded-xl border border-white/10 outline-none focus:border-[var(--abcpay-accent)]"
           />
           <input
@@ -107,7 +134,7 @@ export function SeedSettingsSection() {
             disabled={importBusy || !phrase.trim()}
             className="w-full py-3 rounded-xl border border-white/10 font-medium disabled:opacity-50"
           >
-            {importBusy ? 'Importing seed…' : 'Import seed'}
+            {importBusy ? 'Importing…' : 'Import seed or Recovery Code'}
           </button>
         </form>
       </div>
@@ -117,7 +144,7 @@ export function SeedSettingsSection() {
           <p className="font-medium">Supported coins</p>
           <p className="text-xs text-[var(--abcpay-muted)] mt-1">
             Enable coins for each existing Wallet. This creates the default single-sig Account
-            for that coin under the same seed.
+            for that coin under the same seed. Lotus v2 needs its own Recovery Code wallet.
           </p>
         </div>
         {seeds.length === 0 ? (
@@ -125,10 +152,17 @@ export function SeedSettingsSection() {
         ) : (
           seeds.map(wallet => {
             const enabled = new Set(wallet.accounts.map(account => account.coin));
+            const lotusOnly = isLotusRecoveryWallet(wallet, credentialsFor);
+            const coins = lotusOnly ? (['xpi'] as const) : mnemonicCoins;
             return (
               <div key={wallet.id} className="space-y-2">
                 <p className="text-sm font-medium">{wallet.name}</p>
-                {supportedCoins.map(coin => {
+                {lotusOnly && (
+                  <p className="text-xs text-[var(--abcpay-muted)]">
+                    Lotus Recovery Code wallet — Lotus v2 only.
+                  </p>
+                )}
+                {coins.map(coin => {
                   const on = enabled.has(coin);
                   const busy = coinBusy === `${wallet.id}:${coin}`;
                   return (

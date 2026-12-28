@@ -40,6 +40,16 @@ export function SecuritySettingsSection() {
       if (seen.has(wallet.id)) continue;
       for (const account of wallet.accounts) {
         const creds = credentialsFor(account.id);
+        if (creds?.recoveryCode) {
+          seen.add(wallet.id);
+          out.push({
+            seedId: wallet.id,
+            walletName: wallet.name,
+            mnemonic: '',
+            recoveryCode: creds.recoveryCode
+          });
+          break;
+        }
         if (creds?.mnemonic) {
           seen.add(wallet.id);
           out.push({
