@@ -59,7 +59,7 @@ export const COIN_CONFIGS: Record<SupportedCoin, CoinConfig> = {
     bip44CoinType: 3
   },
   xpi: {
-    name: 'Lotus',
+    name: 'Lotus v2',
     chain: 'XPI',
     coin: 'xpi',
     unitName: 'XPI',
