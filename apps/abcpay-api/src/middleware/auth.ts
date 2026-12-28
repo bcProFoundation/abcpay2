@@ -1,6 +1,7 @@
 import type { Context, Next } from 'hono';
 import { eq, inArray } from 'drizzle-orm';
 import {
+  BACKUP_PUBKEY_RE,
   NOTIFICATION_PATH,
   type WalletNotificationSubscription
 } from '@bcpros/abcpay-models';
@@ -150,11 +151,11 @@ export async function authMiddleware(c: Context, next: Next) {
 
   let bodyJson = '{}';
   let bodyRaw = '';
-  if (method === 'POST' || method === 'PUT') {
+  if (method === 'POST' || method === 'PUT' || (method === 'DELETE' && path.startsWith('/v5/'))) {
     try {
       const cloned = c.req.raw.clone();
       bodyRaw = await cloned.text();
-      bodyJson = JSON.stringify(JSON.parse(bodyRaw));
+      bodyJson = bodyRaw ? JSON.stringify(JSON.parse(bodyRaw)) : '{}';
     } catch {
       bodyJson = '{}';
       bodyRaw = '';
@@ -176,6 +177,24 @@ export async function authMiddleware(c: Context, next: Next) {
     const ts = Number(tsHeader);
     if (!isTimestampFresh(ts, Date.now())) {
       return c.json({ code: 'NOT_AUTHORIZED', message: 'Request timestamp out of window' }, 401);
+    }
+
+    if (path.startsWith('/v5/backups/')) {
+      if (!BACKUP_PUBKEY_RE.test(identity)) {
+        return c.json(
+          { code: 'NOT_AUTHORIZED', message: 'Invalid backup identity public key' },
+          401
+        );
+      }
+      if (nonceSeen(identity, nonce, Date.now())) {
+        return c.json({ code: 'NOT_AUTHORIZED', message: 'Replayed request nonce' }, 401);
+      }
+      if (!verifyRequestV5(identity, signature, method, path, ts, nonce, bodyRaw)) {
+        return c.json({ code: 'NOT_AUTHORIZED', message: 'Invalid signature' }, 401);
+      }
+      rememberNonce(identity, nonce, Date.now());
+      c.set('backupAuthPubKey', identity);
+      return next();
     }
 
     const [identityRow] = await db

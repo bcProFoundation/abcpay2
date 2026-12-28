@@ -3,6 +3,8 @@ import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import {
+  BACKUP_MAX_ENVELOPE_BYTES,
+  BACKUP_MAX_WRAPS,
   createWalletRequestSchema,
   joinWalletRequestSchema,
   createTxProposalRequestSchema,
@@ -15,6 +17,7 @@ import { walletService } from './services/wallet.service';
 import { COPAYER_NOT_IN_WALLET, txProposalService } from './services/tx-proposal.service';
 import { psbtService } from './services/psbt.service';
 import { envelopeService, EnvelopeError } from './services/envelope.service';
+import { backupService, BackupError } from './services/backup.service';
 import { addressService } from './services/address.service';
 import { fiatService } from './services/fiat.service';
 import { notificationService } from './services/notification.service';
@@ -25,9 +28,16 @@ import { config } from './config';
 const SSE_HEARTBEAT_MS = 20000;
 
 export function createApp() {
-  const app = new Hono<{ Variables: { copayerId: string; walletId: string } }>();
+  const app = new Hono<{
+    Variables: { copayerId: string; walletId: string; backupAuthPubKey: string };
+  }>();
 
   app.use('*', cors());
+  app.use('*', async (c, next) => {
+    await next();
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'no-referrer');
+  });
   app.use('*', authMiddleware);
 
   const proposalError = (c: Context, err: unknown) => {
@@ -49,6 +59,7 @@ export function createApp() {
           notifications: true,
           psbt: true,
           envelopes: true,
+          encryptedBackups: true,
           payjoin: 'single-sig',
           paidEnvelopes: false
         },
@@ -58,7 +69,9 @@ export function createApp() {
           envelopeTtlSeconds: 604800,
           envelopesPerHour: 60,
           maxPendingPerIdentity: 200,
-          maxPendingTotal: 10000
+          maxPendingTotal: 10000,
+          maxBackupEnvelopeBytes: BACKUP_MAX_ENVELOPE_BYTES,
+          maxBackupWraps: BACKUP_MAX_WRAPS
         }
       },
       200,
@@ -771,6 +784,74 @@ export function createApp() {
         unsubscribe();
       }
     });
+  });
+
+  const backupError = (c: Context, err: unknown) => {
+    c.header('Cache-Control', 'no-store');
+    if (err instanceof BackupError) {
+      return c.json(
+        { code: err.code, message: err.message, ...(err.extra ?? {}) },
+        err.status as 400
+      );
+    }
+    return c.json({ code: 'BAD_REQUEST', message: (err as Error).message }, 400);
+  };
+
+  const backupCallerPubKey = (c: Context) =>
+    (c.get('backupAuthPubKey') as string | undefined) ?? c.req.header('x-identity') ?? '';
+
+  app.get('/v5/backups/:backupId', async c => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const profileId = c.req.query('profileId') ?? 'default';
+      const record = await backupService.getBackup(
+        c.req.param('backupId'),
+        profileId,
+        backupCallerPubKey(c)
+      );
+      return c.json(record, 200);
+    } catch (err) {
+      return backupError(c, err);
+    }
+  });
+
+  app.put('/v5/backups/:backupId', async c => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const rawBody = await c.req.text();
+      const { created, record } = await backupService.putBackup(
+        c.req.param('backupId'),
+        rawBody,
+        backupCallerPubKey(c)
+      );
+      return c.json(record, created ? 201 : 200);
+    } catch (err) {
+      return backupError(c, err);
+    }
+  });
+
+  app.delete('/v5/backups/:backupId', async c => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const rawBody = await c.req.text().catch(() => '');
+      let body: { profileId?: string; expectedRevision?: number } = {};
+      if (rawBody.trim()) {
+        body = JSON.parse(rawBody);
+      }
+      const queryRevision = c.req.query('expectedRevision');
+      const result = await backupService.deleteBackup(
+        c.req.param('backupId'),
+        {
+          profileId: body.profileId ?? c.req.query('profileId') ?? 'default',
+          expectedRevision:
+            body.expectedRevision ?? (queryRevision !== undefined ? Number(queryRevision) : undefined)
+        },
+        backupCallerPubKey(c)
+      );
+      return c.json(result, 200);
+    } catch (err) {
+      return backupError(c, err);
+    }
   });
 
   const handleFeeLevels = async (c: { req: { query: (k: string) => string | undefined }; json: (body: unknown) => Response }) => {
