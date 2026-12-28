@@ -8,11 +8,14 @@ import {
   deriveWalletAddress,
   groupAccountsByWallet,
   hiddenTokenCount,
+  isSupportedSingleSigPath,
   isTokenVisible,
   relativePath,
   restoreAccountDescriptors,
   restoreCandidatesForMnemonic,
+  scanSingleSigAccountOnChain,
   seedIdForCredentials,
+  singleSigRestoreCandidatesForMnemonic,
   sortAccounts,
   visibleTokens,
   walletDisplayId,
@@ -179,5 +182,94 @@ describe('one seed = one Wallet, derivations are Accounts', () => {
     const settings = withTokenVisibility(DEFAULT_TOKEN_VISIBILITY, 'tok-b', true);
     expect(visibleTokens(tokens, settings).map(t => t.tokenId)).toEqual(['tok-b']);
     expect(withTokenVisibility(settings, 'tok-b', false)).toEqual(DEFAULT_TOKEN_VISIBILITY);
+  });
+
+  it('identifies supported single-sig paths and derives the 4 single-sig candidates', () => {
+    expect(isSupportedSingleSigPath('xec', 1899)).toBe(true);
+    expect(isSupportedSingleSigPath('xec', 899)).toBe(true);
+    expect(isSupportedSingleSigPath('xec', 145)).toBe(true);
+    expect(isSupportedSingleSigPath('doge', 3)).toBe(true);
+    expect(isSupportedSingleSigPath('xec', 0)).toBe(false);
+    expect(isSupportedSingleSigPath('doge', 1899)).toBe(false);
+
+    const singleSigs = singleSigRestoreCandidatesForMnemonic(MNEMONIC);
+    expect(singleSigs.map(c => `${c.coin}:${c.accountPath}`)).toEqual([
+      "xec:m/44'/1899'/0'",
+      "xec:m/44'/899'/0'",
+      "xec:m/44'/145'/0'",
+      "doge:m/44'/3'/0'"
+    ]);
+  });
+
+  it('scans single-sig BIP44 receive and change chains with gap limit (Cashtab & multi-address)', async () => {
+    const cashtab = createCredentials({
+      coin: 'xec',
+      mnemonic: MNEMONIC,
+      isMultisig: false,
+      coinType: 1899
+    });
+    const addr = (isChange: boolean, index: number) =>
+      deriveWalletAddress({
+        coin: 'xec',
+        xPubKeys: [cashtab.xPubKey],
+        m: 1,
+        n: 1,
+        path: relativePath(isChange, index)
+      }).address;
+
+    // 1. Empty seed -> no activity
+    const empty = await scanSingleSigAccountOnChain({
+      coin: 'xec',
+      xPubKey: cashtab.xPubKey,
+      receiveGapLimit: 5,
+      changeGapLimit: 3,
+      unusedChangeGapLimit: 2,
+      checkActivity: async () => false
+    });
+    expect(empty).toEqual({
+      hasActivity: false,
+      receiveAddressIndex: 0,
+      changeAddressIndex: 0,
+      highestUsedReceive: -1,
+      highestUsedChange: -1
+    });
+
+    // 2. Cashtab single-address (m/0/0) + multi-address with gaps (receive 0, 4; change 2)
+    // and an address beyond gap limit (receive 12) which should stop scanning.
+    const activeAddresses = new Set([addr(false, 0), addr(false, 4), addr(false, 12), addr(true, 2)]);
+    const scanned = await scanSingleSigAccountOnChain({
+      coin: 'xec',
+      xPubKey: cashtab.xPubKey,
+      receiveGapLimit: 5,
+      changeGapLimit: 4,
+      concurrency: 3,
+      checkActivity: async a => activeAddresses.has(a)
+    });
+    expect(scanned).toEqual({
+      hasActivity: true,
+      receiveAddressIndex: 5,
+      changeAddressIndex: 3,
+      highestUsedReceive: 4,
+      highestUsedChange: 2
+    });
+
+    // 3. Forward scan starting from existing DB counters picks up newly used addresses.
+    const forwardActive = new Set([addr(false, 7), addr(true, 4)]);
+    const forward = await scanSingleSigAccountOnChain({
+      coin: 'xec',
+      xPubKey: cashtab.xPubKey,
+      startReceiveIndex: 5,
+      startChangeIndex: 3,
+      receiveGapLimit: 5,
+      changeGapLimit: 4,
+      checkActivity: async a => forwardActive.has(a)
+    });
+    expect(forward).toEqual({
+      hasActivity: true,
+      receiveAddressIndex: 8,
+      changeAddressIndex: 5,
+      highestUsedReceive: 7,
+      highestUsedChange: 4
+    });
   });
 });

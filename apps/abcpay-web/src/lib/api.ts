@@ -207,11 +207,36 @@ export const api = {
     xPubKeys?: string[];
     /** Wallet (seed) ids — requestPubKeys shared by every Account under a seed. */
     requestPubKeys?: string[];
-  }): Promise<{ wallets: Array<JoinInfo & { copayerId: string }> }> {
-    return apiFetch('/v1/wallets/recover/', {
+    /** Single-sig supported-path candidates (public keys only) for on-chain discovery & external seed import. */
+    discoverCandidates?: Array<{
+      coin: SupportedCoin;
+      coinType: number;
+      xPubKey: string;
+      requestPubKey: string;
+      walletPubKey: string;
+      name?: string;
+      copayerName?: string;
+      copayerSignature?: string;
+      ownershipProof: string;
+    }>;
+    /** When true, also create empty Accounts for supported single-sig paths with no DB record or on-chain history. */
+    includeEmptyPaths?: boolean;
+  }): Promise<{
+    wallets: Array<
+      JoinInfo & { copayerId: string; discoveredOnChain?: boolean; importedEmpty?: boolean }
+    >;
+  }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90_000);
+    return apiFetch<{
+      wallets: Array<
+        JoinInfo & { copayerId: string; discoveredOnChain?: boolean; importedEmpty?: boolean }
+      >;
+    }>('/v1/wallets/recover/', {
       method: 'POST',
-      body: JSON.stringify(opts)
-    });
+      body: JSON.stringify(opts),
+      signal: controller.signal
+    }).finally(() => clearTimeout(timer));
   },
 
   getWallet(

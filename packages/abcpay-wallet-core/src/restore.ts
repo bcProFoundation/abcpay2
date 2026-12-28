@@ -5,7 +5,14 @@ import {
   XEC_TOKEN_AWARE_COIN_TYPE,
   type SupportedCoin
 } from '@bcpros/abcpay-models';
-import { createCredentials, type WalletCredentials } from './keys';
+import { signMessage, verifyMessage } from './auth';
+import { bytesToHex } from './bytes';
+import {
+  createCredentials,
+  derivePrivateKey,
+  derivePublicKey,
+  type WalletCredentials
+} from './keys';
 
 /**
  * Terminology: a seed (mnemonic) is a Wallet. Under a Wallet there are
@@ -63,6 +70,81 @@ export function restoreAccountDescriptors(): AccountDescriptor[] {
     });
   }
   return out;
+}
+
+/** Whether `(coin, coinType)` is one of the supported single-sig BIP44 derivation paths. */
+export function isSupportedSingleSigPath(coin: SupportedCoin, coinType: number): boolean {
+  return restoreAccountDescriptors().some(
+    d => !d.isMultisig && d.coin === coin && d.coinType === coinType
+  );
+}
+
+/** Single-sig candidate credentials for all supported paths (XEC 1899/899/145 + DOGE 3). */
+export function singleSigRestoreCandidatesForMnemonic(mnemonic: string): WalletCredentials[] {
+  const seen = new Set<string>();
+  const out: WalletCredentials[] = [];
+  for (const descriptor of restoreAccountDescriptors()) {
+    if (descriptor.isMultisig) continue;
+    const creds = createCredentials({
+      coin: descriptor.coin,
+      mnemonic,
+      isMultisig: false,
+      usePurpose48: false,
+      coinType: descriptor.coinType
+    });
+    if (seen.has(creds.copayerId)) continue;
+    seen.add(creds.copayerId);
+    out.push(creds);
+  }
+  return out;
+}
+
+export interface DiscoverCandidateProofInput {
+  coin: SupportedCoin;
+  coinType: number;
+  xPubKey: string;
+  requestPubKey: string;
+  walletPubKey: string;
+}
+
+/** Canonical message signed by the candidate's m/0/0 private key to prove xPubKey ownership. */
+export function discoverCandidateProofMessage(input: DiscoverCandidateProofInput): string {
+  return [
+    'abcpay-discover-v1',
+    input.coin,
+    String(input.coinType),
+    input.xPubKey,
+    input.requestPubKey,
+    input.walletPubKey
+  ].join('|');
+}
+
+/** Sign proof-of-possession for an on-chain discovery / seed-import candidate. */
+export function signDiscoverCandidateProof(creds: WalletCredentials): string {
+  if (creds.coinType === undefined) {
+    throw new Error('Missing coinType on credentials');
+  }
+  const msg = discoverCandidateProofMessage({
+    coin: creds.coin,
+    coinType: creds.coinType,
+    xPubKey: creds.xPubKey,
+    requestPubKey: creds.requestPubKey,
+    walletPubKey: creds.walletPubKey
+  });
+  const privKeyHex = bytesToHex(derivePrivateKey(creds.xPrivKey, 'm/0/0'));
+  return signMessage(msg, privKeyHex);
+}
+
+/** Verify proof-of-possession for an on-chain discovery / seed-import candidate. */
+export function verifyDiscoverCandidateProof(
+  input: DiscoverCandidateProofInput & { ownershipProof: string }
+): boolean {
+  try {
+    const pubKeyHex = derivePublicKey(input.xPubKey, 'm/0/0');
+    return verifyMessage(discoverCandidateProofMessage(input), input.ownershipProof, pubKeyHex);
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -125,6 +125,18 @@ export function createApp() {
     return c.json(wallets);
   });
 
+  const discoverCandidateSchema = z.object({
+    coin: z.enum(['xec', 'doge']),
+    coinType: z.number().int(),
+    xPubKey: z.string().min(40).max(200),
+    requestPubKey: z.string().regex(/^(02|03)[0-9a-fA-F]{64}$/),
+    walletPubKey: z.string().regex(/^(02|03)[0-9a-fA-F]{64}$/),
+    name: z.string().max(100).optional(),
+    copayerName: z.string().max(100).optional(),
+    copayerSignature: z.string().max(256).optional(),
+    ownershipProof: z.string().min(16).max(256)
+  });
+
   app.post('/v1/wallets/recover/', async c => {
     try {
       const body = await c.req.json();
@@ -140,13 +152,33 @@ export function createApp() {
         : body.seedId
           ? [String(body.seedId)]
           : [];
-      if (copayerIds.length === 0 && xPubKeys.length === 0 && requestPubKeys.length === 0) {
+      const discoverCandidates =
+        body.discoverCandidates !== undefined
+          ? z.array(discoverCandidateSchema).max(8).parse(body.discoverCandidates)
+          : undefined;
+      const includeEmptyPaths = Boolean(body.includeEmptyPaths);
+
+      if (
+        copayerIds.length === 0 &&
+        xPubKeys.length === 0 &&
+        requestPubKeys.length === 0 &&
+        (!discoverCandidates || discoverCandidates.length === 0)
+      ) {
         return c.json(
-          { code: 'BAD_REQUEST', message: 'copayerIds, xPubKeys or requestPubKeys required' },
+          {
+            code: 'BAD_REQUEST',
+            message: 'copayerIds, xPubKeys, requestPubKeys or discoverCandidates required'
+          },
           400
         );
       }
-      const wallets = await walletService.recoverWallets({ copayerIds, xPubKeys, requestPubKeys });
+      const wallets = await walletService.recoverWallets({
+        copayerIds,
+        xPubKeys,
+        requestPubKeys,
+        discoverCandidates,
+        includeEmptyPaths
+      });
       return c.json({ wallets });
     } catch (err) {
       return c.json({ code: 'BAD_REQUEST', message: (err as Error).message }, 400);

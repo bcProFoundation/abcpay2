@@ -1,7 +1,8 @@
 import { ChronikClient } from 'chronik-client';
 import type { WsMsgClient } from 'chronik-client';
-import type { SupportedChain, SupportedCoin, TxHistoryItem } from '@bcpros/abcpay-models';
-import { decodeAddress, scriptPubKeyHexFromAddress } from './address';
+import type { Network, SupportedChain, SupportedCoin, TxHistoryItem } from '@bcpros/abcpay-models';
+import { decodeAddress, deriveWalletAddress, scriptPubKeyHexFromAddress } from './address';
+import { relativePath } from './keys';
 
 export interface ChronikConfig {
   xecUrls: string[];
@@ -350,4 +351,181 @@ export async function getTxHistoryForAddress(
 export async function getFeeEstimate(chain: SupportedChain): Promise<number> {
   if (chain === 'XEC') return 2000;
   return 100_000_000;
+}
+
+/**
+ * Check whether an address has ever seen any transaction or currently holds any UTXO.
+ * Uses `history(0, 1)` (minimal payload) with retry and UTXO fallback.
+ */
+export async function hasAddressActivity(
+  chain: SupportedChain,
+  address: string,
+  config?: ChronikConfig
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const history = await scriptEndpoint(chain, address, config).history(0, 1);
+      if (history.txs.length > 0 || (history.numTxs ?? 0) > 0) return true;
+      return false;
+    } catch {
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  }
+  try {
+    const utxos = await getUtxosForAddress(chain, address, config);
+    return utxos.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export interface OnChainAccountScanOptions {
+  coin: SupportedCoin;
+  xPubKey: string;
+  network?: Network;
+  /** Starting receive index (0 for new discovery, or current DB counter for forward sync). */
+  startReceiveIndex?: number;
+  /** Starting change index (0 for new discovery, or current DB counter for forward sync). */
+  startChangeIndex?: number;
+  receiveGapLimit?: number;
+  changeGapLimit?: number;
+  /** Smaller change gap used when receive chain had no activity (avoids wasted queries on unused paths). */
+  unusedChangeGapLimit?: number;
+  maxAddressesPerChain?: number;
+  concurrency?: number;
+  config?: ChronikConfig;
+  /** Injectable activity checker for deterministic unit tests. */
+  checkActivity?: (address: string) => Promise<boolean>;
+}
+
+export interface OnChainAccountScanResult {
+  hasActivity: boolean;
+  /** Next unused receive index (highestUsedReceive + 1, or startReceiveIndex if none found). */
+  receiveAddressIndex: number;
+  /** Next unused change index (highestUsedChange + 1, or startChangeIndex if none found). */
+  changeAddressIndex: number;
+  highestUsedReceive: number;
+  highestUsedChange: number;
+}
+
+async function scanChainWithGapLimit(opts: {
+  coin: SupportedCoin;
+  network: Network;
+  xPubKey: string;
+  isChange: boolean;
+  startIndex: number;
+  gapLimit: number;
+  maxAddresses: number;
+  concurrency: number;
+  check: (address: string) => Promise<boolean>;
+}): Promise<number> {
+  const {
+    coin,
+    network,
+    xPubKey,
+    isChange,
+    startIndex,
+    gapLimit,
+    maxAddresses,
+    concurrency,
+    check
+  } = opts;
+
+  let highestUsed = -1;
+  let consecutiveUnused = 0;
+  let index = Math.max(0, startIndex);
+  const limitIndex = index + Math.max(gapLimit, maxAddresses);
+
+  while (consecutiveUnused < gapLimit && index < limitIndex) {
+    const remainingGap = gapLimit - consecutiveUnused;
+    const batchSize = Math.min(concurrency, remainingGap, limitIndex - index);
+    const indices: number[] = [];
+    for (let i = 0; i < batchSize; i++) {
+      indices.push(index + i);
+    }
+
+    const results = await Promise.all(
+      indices.map(async idx => {
+        const derived = deriveWalletAddress({
+          coin,
+          network,
+          xPubKeys: [xPubKey],
+          m: 1,
+          n: 1,
+          path: relativePath(isChange, idx)
+        });
+        const active = await check(derived.address);
+        return { idx, active };
+      })
+    );
+
+    for (const { idx, active } of results) {
+      if (active) {
+        highestUsed = idx;
+        consecutiveUnused = 0;
+      } else {
+        consecutiveUnused += 1;
+      }
+    }
+
+    index += batchSize;
+  }
+
+  return highestUsed;
+}
+
+/**
+ * Scan a single-sig BIP44 account (receive `m/0/*` and change `m/1/*`) on-chain
+ * using standard gap-limit discovery. Used to recover Cashtab and other external
+ * BIP39 wallets/paths that are not yet recorded in the AbcPay database.
+ */
+export async function scanSingleSigAccountOnChain(
+  opts: OnChainAccountScanOptions
+): Promise<OnChainAccountScanResult> {
+  const chain = chainFromCoin(opts.coin);
+  const network = opts.network ?? 'livenet';
+  const startReceive = Math.max(0, opts.startReceiveIndex ?? 0);
+  const startChange = Math.max(0, opts.startChangeIndex ?? 0);
+  const receiveGapLimit = Math.max(1, opts.receiveGapLimit ?? 20);
+  const changeGapLimit = Math.max(1, opts.changeGapLimit ?? 10);
+  const unusedChangeGapLimit = Math.max(1, opts.unusedChangeGapLimit ?? 5);
+  const maxAddresses = Math.max(receiveGapLimit, opts.maxAddressesPerChain ?? 200);
+  const concurrency = Math.max(1, opts.concurrency ?? 5);
+  const check =
+    opts.checkActivity ?? ((address: string) => hasAddressActivity(chain, address, opts.config));
+
+  const highestUsedReceive = await scanChainWithGapLimit({
+    coin: opts.coin,
+    network,
+    xPubKey: opts.xPubKey,
+    isChange: false,
+    startIndex: startReceive,
+    gapLimit: receiveGapLimit,
+    maxAddresses,
+    concurrency,
+    check
+  });
+
+  const effectiveChangeGap =
+    highestUsedReceive >= 0 || startReceive > 0 ? changeGapLimit : unusedChangeGapLimit;
+
+  const highestUsedChange = await scanChainWithGapLimit({
+    coin: opts.coin,
+    network,
+    xPubKey: opts.xPubKey,
+    isChange: true,
+    startIndex: startChange,
+    gapLimit: effectiveChangeGap,
+    maxAddresses,
+    concurrency,
+    check
+  });
+
+  return {
+    hasActivity: highestUsedReceive >= 0 || highestUsedChange >= 0,
+    receiveAddressIndex: highestUsedReceive >= 0 ? highestUsedReceive + 1 : startReceive,
+    changeAddressIndex: highestUsedChange >= 0 ? highestUsedChange + 1 : startChange,
+    highestUsedReceive,
+    highestUsedChange
+  };
 }
