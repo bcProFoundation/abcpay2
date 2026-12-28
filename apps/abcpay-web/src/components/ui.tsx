@@ -21,7 +21,7 @@ export function CoinIcon({
     <img
       src={`/currencies/${coin}.svg`}
       alt={COIN_CONFIGS[coin].name}
-      className={`rounded-full shrink-0 ${className}`}
+      className={`${coin === 'xpi' ? '' : 'rounded-full'} shrink-0 ${className}`}
     />
   );
 }

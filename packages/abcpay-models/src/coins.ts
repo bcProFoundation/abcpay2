@@ -67,8 +67,8 @@ export const COIN_CONFIGS: Record<SupportedCoin, CoinConfig> = {
     unitDecimals: 6,
     hasMultiSig: false,
     protocolPrefix: { livenet: 'xpi', testnet: 'txpi' },
-    coinColor: '#7C5CFF',
-    backgroundColor: '#5B3FD6',
+    coinColor: '#ff1493',
+    backgroundColor: '#6b0080',
     bip44CoinType: 10605
   }
 };

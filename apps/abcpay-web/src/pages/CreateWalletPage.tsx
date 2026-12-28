@@ -152,7 +152,7 @@ export function CreateWalletPage() {
                       <img
                         src={`/currencies/${c}.svg`}
                         alt={config.name}
-                        className="w-10 h-10 rounded-full mx-auto mb-2"
+                        className={`w-10 h-10 mx-auto mb-2 ${c === 'xpi' ? '' : 'rounded-full'}`}
                       />
                       <p className="font-medium">{config.name}</p>
                     </button>
