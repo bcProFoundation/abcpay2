@@ -13,6 +13,8 @@ import { copayerIdFromXpub, parsePath } from './keys';
 import { sortPublicKeys } from './script';
 import { tokenSendScript, type TokenProtocol } from './tokens';
 import { estimateTxSize, type TxOutput, type UnsignedInput, type UnsignedTx } from './tx';
+import { decodeLotusWalletAddress } from './lotus';
+import { isLotusPaymentCode, isLotusPaymentCodePath } from './lotus-payment-code';
 
 export interface VerifyProposalIntent {
   toAddress: string;
@@ -25,6 +27,13 @@ export interface VerifyProposalIntent {
   feePerKb?: number;
   feeMultiplier?: number;
   feeCapSat?: number;
+  lotusPaymentCode?: {
+    paymentCode: string;
+    destinationAddress: string;
+    ephemeralPublicKey: string;
+    ephemeralSecretHex?: string;
+    notificationBranches: [string, string, string];
+  };
 }
 
 export interface VerifyInputToken {
@@ -59,6 +68,7 @@ export interface VerifyProposalInput {
   publicKeys: string[];
   redeemScript?: string;
   scriptPubKey?: string;
+  ephemeralPublicKey?: string;
 }
 
 export interface VerifyProposalOutput {
@@ -82,6 +92,12 @@ export interface VerifyProposalShape {
   protocol?: TokenProtocol;
   tokenType?: number;
   changeAddress?: { address: string; path: string };
+  lotusPaymentCode?: {
+    paymentCode: string;
+    destinationAddress: string;
+    ephemeralPublicKey: string;
+    notificationBranches: [string, string, string];
+  };
   inputs?: VerifyProposalInput[];
   signatures?: Record<string, string[]>;
   actions?: Array<{ copayerId: string }>;
@@ -98,6 +114,12 @@ export type VerifyProposalResult =
       feeAboveTarget: boolean;
     }
   | { ok: false; rule: string; detail: string };
+
+function requirePaymentCodeVerify(): typeof import('./lotus-payment-code') {
+  return paymentCodeVerifyModule;
+}
+
+import * as paymentCodeVerifyModule from './lotus-payment-code';
 
 function outpointKey(txid: string, vout: number): string {
   return `${txid}:${vout}`;
@@ -201,6 +223,25 @@ export function verifyProposal(opts: {
   let tokenInputAtoms = 0n;
   for (const input of inputs) {
     const key = outpointKey(input.txid, input.vout);
+    if (coin === 'xpi' && isLotusPaymentCodePath(input.path)) {
+      try {
+        const decoded = decodeLotusWalletAddress(input.address, network);
+        if (decoded.type !== 1) {
+          return fail('R6', `input ${key} payment-code address is not a type-1 destination`);
+        }
+        if (!/^[0-9a-f]{64}$/i.test(input.ephemeralPublicKey ?? '')) {
+          return fail('R6', `input ${key} is missing its payment-code notification key`);
+        }
+        if (!(wallet.usedAddresses ?? []).includes(input.address)) {
+          return fail('R6', `input ${key} payment-code address is not a known wallet address`);
+        }
+        if (input.scriptPubKey && input.scriptPubKey.toLowerCase() !== decoded.rootHex.toLowerCase()) {
+          return fail('R6', `input ${key} scriptPubKey does not match its address`);
+        }
+      } catch (err) {
+        return fail('R6', `input ${key} payment-code address is invalid: ${(err as Error).message}`);
+      }
+    } else {
     const derived = (() => {
       try {
         return deriveWalletAddress({
@@ -233,6 +274,7 @@ export function verifyProposal(opts: {
     if ((input.redeemScript ?? '') !== (derived.redeemScript ?? '')) {
       return fail('R6', `input ${key} redeem script does not match wallet derivation`);
     }
+    }
     const amount = chain.inputAmounts.get(key);
     if (amount === undefined) {
       return fail('R6', `input ${key} has no chain-verified amount; refusing to sign`);
@@ -256,7 +298,8 @@ export function verifyProposal(opts: {
       path: input.path,
       publicKeys: input.publicKeys ?? [],
       redeemScript: input.redeemScript,
-      scriptPubKey: input.scriptPubKey
+      scriptPubKey: input.scriptPubKey,
+      ephemeralPublicKey: input.ephemeralPublicKey
     });
   }
 
@@ -338,6 +381,48 @@ export function verifyProposal(opts: {
     }
     if (assembled.length > 2) {
       return fail('R3', `XEC send must have at most 2 outputs, found ${assembled.length}`);
+    }
+  }
+
+  if (intent.lotusPaymentCode || proposal.lotusPaymentCode) {
+    const payment = intent.lotusPaymentCode;
+    const recorded = proposal.lotusPaymentCode;
+    if (!payment || !recorded) {
+      return fail('R1', 'payment-code send is missing its notification');
+    }
+    if (coin !== 'xpi') {
+      return fail('R1', 'payment codes are only valid for Lotus');
+    }
+    if (
+      payment.paymentCode !== recorded.paymentCode ||
+      payment.destinationAddress !== recorded.destinationAddress ||
+      payment.ephemeralPublicKey !== recorded.ephemeralPublicKey ||
+      payment.notificationBranches.join('') !== recorded.notificationBranches.join('')
+    ) {
+      return fail('R1', 'proposal payment-code notification does not match the send intent');
+    }
+    if (!isLotusPaymentCode(payment.paymentCode, network)) {
+      return fail('R1', 'intent recipient is not a Lotus payment code');
+    }
+    if (intent.toAddress !== payment.destinationAddress) {
+      return fail('R1', 'payment-code destination does not match the intended recipient');
+    }
+    if (payment.ephemeralSecretHex) {
+      try {
+        const { verifyLotusPaymentCodeSend } = requirePaymentCodeVerify();
+        verifyLotusPaymentCodeSend(
+          {
+            paymentCode: payment.paymentCode,
+            destinationAddress: payment.destinationAddress,
+            ephemeralPublicKey: payment.ephemeralPublicKey,
+            ephemeralSecretHex: payment.ephemeralSecretHex,
+            notificationBranches: payment.notificationBranches
+          },
+          network
+        );
+      } catch (err) {
+        return fail('R1', (err as Error).message);
+      }
     }
   }
 
@@ -575,18 +660,27 @@ export function verifyProposal(opts: {
     }
   }
 
+  const verifiedOutputs: TxOutput[] = assembled.map(
+    (output): TxOutput => ({
+      address: output.toAddress,
+      satoshis: output.amount,
+      scriptHex: output.scriptHex,
+      atoms: output.atoms,
+      tokenId: output.tokenId
+    })
+  );
+  if (proposal.lotusPaymentCode) {
+    verifiedOutputs.push({
+      address: '',
+      satoshis: 0,
+      lotusBurnBranches: proposal.lotusPaymentCode.notificationBranches
+    });
+  }
+
   const verifiedTx: UnsignedTx = {
     coin,
     inputs: verifiedInputs,
-    outputs: assembled.map(
-      (output): TxOutput => ({
-        address: output.toAddress,
-        satoshis: output.amount,
-        scriptHex: output.scriptHex,
-        atoms: output.atoms,
-        tokenId: output.tokenId
-      })
-    )
+    outputs: verifiedOutputs
   };
 
   return {

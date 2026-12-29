@@ -18,6 +18,13 @@ export interface SendIntent {
   tokenType?: number;
   atoms?: string;
   feePerKb?: number;
+  lotusPaymentCode?: {
+    paymentCode: string;
+    destinationAddress: string;
+    ephemeralPublicKey: string;
+    ephemeralSecretHex?: string;
+    notificationBranches: [string, string, string];
+  };
 }
 
 export class ProposalVerificationError extends Error {
@@ -175,6 +182,13 @@ export function intentFromProposal(proposal: TxProposal): SendIntent {
   }
   const payment = proposal.outputs[0];
   if (!payment) throw new ProposalVerificationError('R3', 'proposal has no outputs');
+  if (proposal.lotusPaymentCode) {
+    return {
+      toAddress: proposal.lotusPaymentCode.destinationAddress,
+      amountSat: payment.amount,
+      lotusPaymentCode: proposal.lotusPaymentCode
+    };
+  }
   return { toAddress: payment.toAddress, amountSat: payment.amount };
 }
 
@@ -213,7 +227,8 @@ export async function verifyProposalBeforeSign(opts: {
     protocol: intent.protocol,
     tokenType: intent.tokenType,
     atoms: intent.atoms,
-    feePerKb: intent.feePerKb
+    feePerKb: intent.feePerKb,
+    lotusPaymentCode: intent.lotusPaymentCode
   };
   const result = verifyProposal({ intent: verifyIntent, proposal, wallet: facts, chain });
   if (!result.ok) {

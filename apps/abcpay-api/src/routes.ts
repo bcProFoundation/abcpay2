@@ -12,7 +12,7 @@ import {
   NOTIFICATION_PATH,
   type NotificationEvent
 } from '@bcpros/abcpay-models';
-import { getFeeEstimate, chainFromCoin } from '@bcpros/abcpay-wallet-core';
+import { getFeeEstimate, chainFromCoin, listLotusPaymentCodeNotifications } from '@bcpros/abcpay-wallet-core';
 import { walletService } from './services/wallet.service';
 import { COPAYER_NOT_IN_WALLET, txProposalService } from './services/tx-proposal.service';
 import { psbtService } from './services/psbt.service';
@@ -287,6 +287,41 @@ export function createApp() {
     const walletId = c.req.header('x-wallet-id');
     if (!walletId) return c.json({ code: 'NOT_FOUND', message: 'Wallet not found' }, 404);
     return c.json(await walletService.getUtxos(walletId));
+  });
+
+  app.get('/v1/payment-code/notifications/', async c => {
+    try {
+      const walletId = c.req.header('x-wallet-id');
+      if (!walletId) return c.json({ code: 'NOT_FOUND', message: 'Wallet not found' }, 404);
+      const wallet = await walletService.getWallet(walletId);
+      if (!wallet || wallet.coin !== 'xpi') {
+        return c.json({ code: 'BAD_REQUEST', message: 'Payment codes are only available for Lotus wallets' }, 400);
+      }
+      const notifications = await listLotusPaymentCodeNotifications(
+        config.chronik.xpiUrls,
+        wallet.network as 'livenet' | 'testnet'
+      );
+      return c.json({ notifications });
+    } catch (err) {
+      return c.json({ code: 'BAD_REQUEST', message: (err as Error).message }, 400);
+    }
+  });
+
+  app.post('/v1/payment-code/addresses/', async c => {
+    try {
+      const walletId = c.req.header('x-wallet-id');
+      if (!walletId) return c.json({ code: 'NOT_FOUND', message: 'Wallet not found' }, 404);
+      const body = await c.req.json().catch(() => ({}));
+      const destinations = Array.isArray(body.destinations) ? body.destinations : [];
+      if (destinations.length > 100) {
+        return c.json({ code: 'BAD_REQUEST', message: 'Too many payment-code destinations' }, 400);
+      }
+      const stored = await walletService.registerPaymentCodeAddresses(walletId, destinations);
+      for (const addr of stored) void chainWatcher.addAddress(walletId, addr.address);
+      return c.json({ addresses: stored.map(addr => walletService.toAddressResponse(addr)) });
+    } catch (err) {
+      return c.json({ code: 'BAD_REQUEST', message: (err as Error).message }, 400);
+    }
   });
 
   app.get('/v1/txhistory/', async c => {

@@ -169,7 +169,15 @@ export const proposalInputSchema = z.object({
   path: z.string(),
   publicKeys: z.array(z.string()),
   redeemScript: z.string().optional(),
-  scriptPubKey: z.string().optional()
+  scriptPubKey: z.string().optional(),
+  ephemeralPublicKey: z.string().optional()
+});
+
+export const lotusPaymentCodePaymentSchema = z.object({
+  paymentCode: z.string(),
+  ephemeralPublicKey: z.string(),
+  destinationAddress: z.string(),
+  notificationBranches: z.tuple([z.string(), z.string(), z.string()])
 });
 
 export type ProposalInput = z.infer<typeof proposalInputSchema>;
@@ -193,6 +201,7 @@ export const txProposalSchema = z.object({
       tokenId: z.string().optional()
     })
   ),
+  lotusPaymentCode: lotusPaymentCodePaymentSchema.optional(),
   amount: z.number(),
   fee: z.number(),
   feePerKb: z.number(),
@@ -245,7 +254,8 @@ export const createTxProposalRequestSchema = z.object({
       message: z.string().optional(),
       payProUrl: z.string().optional(),
       inputs: z.array(proposalInputSchema).optional(),
-      changeAddress: z.object({ address: z.string(), path: z.string() }).optional()
+      changeAddress: z.object({ address: z.string(), path: z.string() }).optional(),
+      lotusPaymentCode: lotusPaymentCodePaymentSchema.optional()
     })
   )
 });

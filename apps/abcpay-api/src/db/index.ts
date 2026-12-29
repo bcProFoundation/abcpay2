@@ -27,3 +27,10 @@ export async function ensureUniqueWalletAddresses(): Promise<void> {
     ON addresses (wallet_id, address)
   `;
 }
+
+/** Payment-code destinations are not HD paths, and proposals carry the notification. */
+export async function ensurePaymentCodeColumns(): Promise<void> {
+  await client`ALTER TABLE addresses ALTER COLUMN path TYPE varchar(160)`;
+  await client`ALTER TABLE addresses ADD COLUMN IF NOT EXISTS ephemeral_public_key varchar(64)`;
+  await client`ALTER TABLE tx_proposals ADD COLUMN IF NOT EXISTS lotus_payment_code jsonb`;
+}

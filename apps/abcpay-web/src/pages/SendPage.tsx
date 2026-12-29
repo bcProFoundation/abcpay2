@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { COIN_CONFIGS } from '@bcpros/abcpay-models';
-import { dustThreshold, formatAmount, toSatoshis, validateAddress } from '@bcpros/abcpay-wallet-core';
+import { dustThreshold, formatAmount, toSatoshis, validateAddress, validateLotusRecipient } from '@bcpros/abcpay-wallet-core';
 import { createAndSendPayment } from '../lib/tx';
 import { useWallets } from '../context/WalletContext';
 
@@ -50,7 +50,11 @@ export function SendPage() {
 
       const recipient = toAddress.trim();
       if (!recipient) throw new Error('Recipient address is required');
-      if (!validateAddress(wallet.coin, recipient)) throw new Error('Invalid recipient address');
+      const recipientOk =
+        wallet.coin === 'xpi'
+          ? validateLotusRecipient(recipient, (wallet.network as 'livenet' | 'testnet') ?? 'livenet')
+          : validateAddress(wallet.coin, recipient);
+      if (!recipientOk) throw new Error('Invalid recipient address');
 
       let satoshis = 0;
       if (!sendMax) {
@@ -139,7 +143,7 @@ export function SendPage() {
               <input
                 value={toAddress}
                 onChange={e => setToAddress(e.target.value)}
-                placeholder={`${config.unitName} address`}
+                placeholder={wallet.coin === 'xpi' ? 'xpi1 address or payment code' : `${config.unitName} address`}
                 className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 focus:border-[var(--abcpay-accent)] outline-none font-mono text-sm"
               />
             </div>
