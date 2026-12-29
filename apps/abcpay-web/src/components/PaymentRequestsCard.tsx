@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COIN_CONFIGS } from '@bcpros/abcpay-models';
 import type { WalletResponse } from '@bcpros/abcpay-models';
 import { formatAmount } from '@bcpros/abcpay-wallet-core';
@@ -68,11 +68,18 @@ export function PaymentRequestsCard({ walletId }: { walletId: string }) {
   const [memo, setMemo] = useState('');
   const [useMainAddress, setUseMainAddress] = useState(false);
 
-  const auth = authFor(walletId);
-  const creds = credentialsFor(walletId);
+  // credentialsFor and authFor return new objects on every render, so keep one copy
+  // per copayer. Depending on those objects re-ran the sync after every render.
+  const copayerId = authFor(walletId)?.copayerId;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const auth = useMemo(() => authFor(walletId), [walletId, copayerId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const creds = useMemo(() => credentialsFor(walletId), [walletId, copayerId]);
+  const syncingRef = useRef(false);
 
   const refresh = useCallback(async () => {
-    if (!auth || !creds) return;
+    if (!auth || !creds || syncingRef.current) return;
+    syncingRef.current = true;
     setBusy(previous => previous ?? 'sync');
     setError('');
     try {
@@ -88,6 +95,7 @@ export function PaymentRequestsCard({ walletId }: { walletId: string }) {
     } catch (err) {
       setError((err as Error).message);
     } finally {
+      syncingRef.current = false;
       setBusy(previous => (previous === 'sync' ? null : previous));
     }
   }, [auth, creds, walletId]);

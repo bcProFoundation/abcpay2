@@ -314,6 +314,13 @@ export async function syncPaymentRequests(opts: {
   const result: SyncResult = { incoming: 0, receipts: 0, reconciled: 0, payjoinResponded: 0 };
   const identity = envelopeIdentityFromCredentials(creds);
   const decode = (bytes: Uint8Array) => JSON.parse(new TextDecoder().decode(bytes));
+  // The server only serves envelopes to a registered identity, so register before listing.
+  await announceEnvelopeIdentity({
+    auth,
+    mnemonic: creds.mnemonic,
+    lotusSeedHex: creds.lotusSeedHex,
+    requestPubKey: creds.requestPubKey
+  });
   const envelopes = await listPendingEnvelopes(auth);
 
   for (const item of envelopes) {

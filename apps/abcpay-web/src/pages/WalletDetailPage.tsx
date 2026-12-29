@@ -52,6 +52,7 @@ export function WalletDetailPage() {
       setTokens(balance.tokens ?? []);
       // Detail page fetches balance directly — do not rely on stale context balance (0 after restore).
       setSpendable(balance.totalAmount);
+      setError('');
       void refreshBalances();
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
