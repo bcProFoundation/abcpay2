@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Html5Qrcode, Html5QrcodeScannerState } from 'html5-qrcode';
-import { validateAddress } from '@bcpros/abcpay-wallet-core';
+import { validateAddress, validateLotusRecipient } from '@bcpros/abcpay-wallet-core';
 import { useWallets } from '../context/WalletContext';
 
 function parsePayload(
@@ -21,13 +21,13 @@ function parsePayload(
     if (validateAddress('doge', hostAndPath) || text.startsWith('dogecoin:')) {
       return { kind: 'address', value: hostAndPath, amount, coin: 'doge' };
     }
-    if (validateAddress('xpi', address) || text.startsWith('xpi:') || text.startsWith('xpi1')) {
+    if (validateLotusRecipient(address) || text.startsWith('xpi:') || text.startsWith('xpi1')) {
       return { kind: 'address', value: address.replace(/^xpi:/i, ''), amount, coin: 'xpi' };
     }
   } catch {
     if (validateAddress('xec', text)) return { kind: 'address', value: text, coin: 'xec' };
     if (validateAddress('doge', text)) return { kind: 'address', value: text, coin: 'doge' };
-    if (validateAddress('xpi', text)) return { kind: 'address', value: text, coin: 'xpi' };
+    if (validateLotusRecipient(text)) return { kind: 'address', value: text, coin: 'xpi' };
   }
   return null;
 }

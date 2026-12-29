@@ -12,6 +12,8 @@ import {
   getUtxosForAddress,
   isSupportedSingleSigPath,
   relativePath,
+  decodeLotusWalletAddress,
+  lotusPaymentCodePath,
   scanSingleSigAccountOnChain,
   verifyDiscoverCandidateProof,
   type OnChainAccountScanResult,
@@ -883,6 +885,64 @@ export class WalletService {
     };
   }
 
+  async registerPaymentCodeAddresses(
+    walletId: string,
+    destinations: Array<{
+      address: string;
+      notificationOutpoint: string;
+      ephemeralPublicKey: string;
+    }>
+  ) {
+    const [wallet] = await db.select().from(wallets).where(eq(wallets.walletId, walletId)).limit(1);
+    if (!wallet) throw new Error('Wallet not found');
+    if (wallet.coin !== 'xpi') throw new Error('Payment codes are only available for Lotus wallets');
+    if (wallet.status !== 'complete') throw new Error('Wallet is not complete');
+
+    const stored = [];
+    for (const destination of destinations) {
+      const decoded = decodeLotusWalletAddress(destination.address, wallet.network as 'livenet' | 'testnet');
+      if (decoded.type !== 1) throw new Error('Payment-code destination must be a Lotus type-1 address');
+      if (!/^[0-9a-f]{64}$/i.test(destination.ephemeralPublicKey)) {
+        throw new Error('Payment-code destination is missing its notification key');
+      }
+      if (!/^[0-9a-f]{64}:\d+$/i.test(destination.notificationOutpoint)) {
+        throw new Error('Payment-code notification outpoint is invalid');
+      }
+      const path = lotusPaymentCodePath(destination.notificationOutpoint);
+      const [existing] = await db
+        .select()
+        .from(addresses)
+        .where(and(eq(addresses.walletId, walletId), eq(addresses.address, decoded.address)))
+        .limit(1);
+      if (existing) {
+        stored.push(existing);
+        continue;
+      }
+      await db
+        .insert(addresses)
+        .values({
+          walletId,
+          address: decoded.address,
+          path,
+          publicKeys: [],
+          ephemeralPublicKey: destination.ephemeralPublicKey.toLowerCase(),
+          coin: wallet.coin,
+          network: wallet.network,
+          type: 'P2PKH',
+          isChange: false
+        })
+        .onConflictDoNothing();
+      const [row] = await db
+        .select()
+        .from(addresses)
+        .where(and(eq(addresses.walletId, walletId), eq(addresses.address, decoded.address)))
+        .limit(1);
+      if (!row) throw new Error('Failed to store payment-code address');
+      stored.push(row);
+    }
+    return stored;
+  }
+
   async getUtxos(walletId: string) {
     const walletAddresses = await this.getWalletAddresses(walletId);
     if (walletAddresses.length === 0) return [];
@@ -899,6 +959,7 @@ export class WalletService {
             amount: utxo.satoshis,
             path: addr.path,
             publicKeys: addr.publicKeys as string[],
+            ephemeralPublicKey: addr.ephemeralPublicKey ?? undefined,
             locked: false
           });
         }

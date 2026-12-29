@@ -2,12 +2,13 @@ import { serve } from '@hono/node-server';
 import { createApp } from './routes';
 import { envelopeService } from './services/envelope.service';
 import { config } from './config';
-import { ensureUniqueWalletAddresses } from './db';
+import { ensurePaymentCodeColumns, ensureUniqueWalletAddresses } from './db';
 
 const app = createApp();
 
 try {
   await ensureUniqueWalletAddresses();
+  await ensurePaymentCodeColumns();
 } catch (err) {
   console.warn('[cws] address uniqueness check failed:', (err as Error).message);
 }

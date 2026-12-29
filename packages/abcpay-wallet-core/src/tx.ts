@@ -35,6 +35,8 @@ export interface UnsignedInput {
   redeemScript?: string;
   scriptPubKey?: string;
   sequence?: number;
+  /** Ephemeral notification key for a Lotus payment-code coin. */
+  ephemeralPublicKey?: string;
 }
 
 export interface TxOutput {
@@ -45,6 +47,8 @@ export interface TxOutput {
   /** Token metadata for token outputs (not serialized). */
   atoms?: string;
   tokenId?: string;
+  /** Zero-value Lotus payment-code notification branches. */
+  lotusBurnBranches?: [string, string, string];
 }
 
 export interface UnsignedTx {
@@ -347,10 +351,18 @@ export function mergeCopayerSignatures(opts: {
 export function unsignedTxFromProposal(opts: {
   coin: SupportedCoin;
   inputs: UnsignedInput[];
-  outputs: Array<{ toAddress: string; amount: number; scriptHex?: string; atoms?: string; tokenId?: string }>;
+  outputs: Array<{
+    toAddress: string;
+    amount: number;
+    scriptHex?: string;
+    atoms?: string;
+    tokenId?: string;
+    lotusBurnBranches?: [string, string, string];
+  }>;
   amount: number;
   fee: number;
   changeAddress?: { address: string; path: string };
+  lotusPaymentCode?: { notificationBranches: [string, string, string] };
 }): UnsignedTx {
   const totalIn = opts.inputs.reduce((sum, i) => sum + i.satoshis, 0);
   const change = totalIn - opts.amount - opts.fee;
@@ -359,8 +371,16 @@ export function unsignedTxFromProposal(opts: {
     satoshis: o.amount,
     scriptHex: o.scriptHex,
     atoms: o.atoms,
-    tokenId: o.tokenId
+    tokenId: o.tokenId,
+    lotusBurnBranches: o.lotusBurnBranches
   }));
+  if (opts.lotusPaymentCode) {
+    outputs.push({
+      address: '',
+      satoshis: 0,
+      lotusBurnBranches: opts.lotusPaymentCode.notificationBranches
+    });
+  }
   if (change > 0 && opts.changeAddress) {
     outputs.push({ address: opts.changeAddress.address, satoshis: change });
   }

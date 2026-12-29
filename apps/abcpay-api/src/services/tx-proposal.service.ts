@@ -17,6 +17,10 @@ import {
   planTokenSend,
   relativePath,
   selectUtxos,
+  decodeLotusWalletAddress,
+  isLotusPaymentCode,
+  isLotusPaymentCodePath,
+  lotusPaymentCodeNotificationMarker,
   validateAddress
 } from '@bcpros/abcpay-wallet-core';
 import { db } from '../db';
@@ -50,6 +54,22 @@ export class TxProposalService {
     const addrRows = await db.select().from(addresses).where(eq(addresses.walletId, wallet.walletId));
     return utxos.map(utxo => {
       const row = addrRows.find(a => a.address === utxo.address);
+      if (wallet.coin === 'xpi' && isLotusPaymentCodePath(row?.path ?? utxo.path)) {
+        const decoded = decodeLotusWalletAddress(
+          utxo.address,
+          wallet.network as 'livenet' | 'testnet'
+        );
+        return {
+          txid: utxo.txid,
+          vout: utxo.vout,
+          satoshis: utxo.satoshis,
+          address: decoded.address,
+          path: row?.path ?? utxo.path ?? '',
+          publicKeys: [],
+          scriptPubKey: decoded.rootHex,
+          ephemeralPublicKey: row?.ephemeralPublicKey ?? undefined
+        };
+      }
       const derived = deriveWalletAddress({
         coin: wallet.coin as SupportedCoin,
         network: wallet.network as 'livenet' | 'testnet',
@@ -150,6 +170,33 @@ export class TxProposalService {
     const proposal = req.proposals[0];
     if (!proposal) throw new Error('No proposal provided');
 
+    const paymentCode = proposal.lotusPaymentCode;
+    if (paymentCode) {
+      if (wallet.coin !== 'xpi') throw new Error('Payment codes are only valid for Lotus');
+      if (proposal.tokenId) throw new Error('Lotus token payments require a direct address');
+      if (!isLotusPaymentCode(paymentCode.paymentCode, wallet.network as 'livenet' | 'testnet')) {
+        throw new Error('Invalid Lotus payment code');
+      }
+      const destination = decodeLotusWalletAddress(
+        paymentCode.destinationAddress,
+        wallet.network as 'livenet' | 'testnet'
+      );
+      if (destination.type !== 1) throw new Error('Payment-code destination must be a type-1 address');
+      if (proposal.outputs.length !== 1 || proposal.outputs[0]?.toAddress !== destination.address) {
+        throw new Error('Payment-code proposal must pay the derived destination');
+      }
+      const marker = lotusPaymentCodeNotificationMarker(wallet.network as 'livenet' | 'testnet');
+      const branches = paymentCode.notificationBranches.map(branch => branch.toLowerCase());
+      if (
+        branches.length !== 3 ||
+        branches[0] !== marker ||
+        branches[1] !== paymentCode.ephemeralPublicKey.toLowerCase() ||
+        !branches.every(branch => /^[0-9a-f]{64}$/.test(branch))
+      ) {
+        throw new Error('Payment-code notification is invalid');
+      }
+    }
+
     for (const output of proposal.outputs) {
       if (!validateAddress(wallet.coin as SupportedCoin, output.toAddress)) {
         throw new Error(`Invalid output address: ${output.toAddress}`);
@@ -186,7 +233,7 @@ export class TxProposalService {
         feePerKb,
         m: wallet.m,
         n: wallet.n,
-        outputCount: 1
+        outputCount: paymentCode ? 2 : 1
       });
       fee = max.fee;
       amount = max.amount;
@@ -196,7 +243,7 @@ export class TxProposalService {
       if (coin === 'xpi' && inputs.length > 0) {
         const quote = await getLotusFeeQuote(config.chronik.xpiUrls);
         const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
-        fee = estimateLotusFeeAtoms(inputs.length, 1, quote.atomsPerKcu);
+        fee = estimateLotusFeeAtoms(inputs.length, paymentCode ? 2 : 1, quote.atomsPerKcu);
         amount = totalIn - fee;
         if (amount < dustThreshold('xpi')) throw new Error('Insufficient funds');
         proposal.outputs[0].amount = amount;
@@ -210,7 +257,7 @@ export class TxProposalService {
         feePerKb,
         m: wallet.m,
         n: wallet.n,
-        outputCount: proposal.outputs.length + 1
+        outputCount: proposal.outputs.length + 1 + (paymentCode ? 1 : 0)
       });
       fee = selected.fee;
       inputs = await this.deriveProposalInputs(wallet, walletCopayers, selected.inputs);
@@ -219,7 +266,7 @@ export class TxProposalService {
         const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
         fee = estimateLotusFeeAtoms(
           inputs.length,
-          proposal.outputs.length + (selected.change > 0 ? 1 : 0),
+          proposal.outputs.length + (selected.change > 0 ? 1 : 0) + (paymentCode ? 1 : 0),
           quote.atomsPerKcu
         );
         const change = totalIn - amount - fee;
@@ -258,7 +305,11 @@ export class TxProposalService {
       const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
       if (coin === 'xpi') {
         const quote = await getLotusFeeQuote(config.chronik.xpiUrls);
-        fee = estimateLotusFeeAtoms(inputs.length, proposal.outputs.length + 1, quote.atomsPerKcu);
+        fee = estimateLotusFeeAtoms(
+          inputs.length,
+          proposal.outputs.length + 1 + (paymentCode ? 1 : 0),
+          quote.atomsPerKcu
+        );
       } else {
         const size = estimateTxSize(inputs.length, proposal.outputs.length + 1, wallet.n, wallet.m);
         fee = Math.max(1, Math.ceil((size * feePerKb) / 1000));
@@ -292,6 +343,7 @@ export class TxProposalService {
         feePerKb,
         message: proposal.message,
         changeAddress,
+        lotusPaymentCode: paymentCode ?? null,
         inputs,
         status: 'pending',
         signatures: {},
@@ -544,6 +596,7 @@ export class TxProposalService {
       tokenType: proposal.tokenType ?? undefined,
       message: proposal.message ?? undefined,
       changeAddress: proposal.changeAddress ?? undefined,
+      lotusPaymentCode: proposal.lotusPaymentCode ?? undefined,
       inputs: proposal.inputs ?? [],
       requiredSignatures: requiredM,
       requiredRejections: 1,

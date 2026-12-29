@@ -311,9 +311,36 @@ export const api = {
         scriptPubKey?: string;
         path?: string;
         publicKeys?: string[];
+        ephemeralPublicKey?: string;
         token?: { tokenId: string; atoms: string; isMintBaton: boolean };
       }>
     >('/v1/utxos/', {}, headersFromAuth(auth));
+  },
+
+  getPaymentCodeNotifications(auth: AuthContext) {
+    return apiFetch<{
+      notifications: Array<{
+        txid: string;
+        vout: number;
+        branches: [string, string, string];
+        confirmed: boolean;
+      }>;
+    }>('/v1/payment-code/notifications/', {}, headersFromAuth(auth));
+  },
+
+  registerPaymentCodeAddresses(
+    auth: AuthContext,
+    destinations: Array<{
+      address: string;
+      notificationOutpoint: string;
+      ephemeralPublicKey: string;
+    }>
+  ) {
+    return apiFetch<{ addresses: AddressResponse[] }>(
+      '/v1/payment-code/addresses/',
+      { method: 'POST', body: JSON.stringify({ destinations }) },
+      headersFromAuth(auth)
+    );
   },
 
   getHistory(auth: AuthContext): Promise<TxHistoryItem[]> {

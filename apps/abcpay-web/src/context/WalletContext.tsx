@@ -19,6 +19,7 @@ import {
 import { getCredentials, saveCredentials } from '../lib/credentials-store';
 import { getWalletBalance as getBalanceFromStored } from '../lib/bwc';
 import { api, type AuthContext } from '../lib/api';
+import { syncLotusPaymentCode } from '../lib/payment-code';
 import { prefetchTokenIcons } from '../lib/token-icons';
 
 /**
@@ -628,6 +629,13 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
         if (auth) {
           try {
+            if (wallet.coin === 'xpi' && creds) {
+              await syncLotusPaymentCode({
+                auth,
+                creds,
+                network: (wallet.network as 'livenet' | 'testnet') ?? 'livenet'
+              }).catch(() => undefined);
+            }
             const remoteBalance = await api.getBalance(auth);
             result.balance = remoteBalance.totalAmount;
             result.tokenCount = remoteBalance.tokens?.length ?? 0;

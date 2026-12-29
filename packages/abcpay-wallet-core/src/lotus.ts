@@ -16,6 +16,7 @@ import { bytesToHex, hexToBytes } from './bytes';
 import { deriveKeyAt, derivePrivateKey, publicKeyFromPrivate } from './keys';
 import type { ScriptUtxo } from './chronik';
 import type { UnsignedTx } from './tx';
+import * as paymentCodeModule from './lotus-payment-code';
 
 export const LOTUS_COIN_TYPE = 10605;
 export const LOTUS_DUST_ATOMS = 26_597;
@@ -269,6 +270,46 @@ export async function getLotusTxHistoryForAddress(
     .sort((a, b) => (b.blockheight ?? 0) - (a.blockheight ?? 0));
 }
 
+export async function listLotusPaymentCodeNotifications(
+  urls: string[],
+  network: Network = 'livenet'
+): Promise<Array<{ txid: string; vout: number; branches: [string, string, string]; confirmed: boolean }>> {
+  const { lotusPaymentCodeNotificationMarker } = await import('./lotus-payment-code');
+  const marker = lotusPaymentCodeNotificationMarker(network);
+  return withLotusClient(urls, async client => {
+    const notifications: Array<{
+      txid: string;
+      vout: number;
+      branches: [string, string, string];
+      confirmed: boolean;
+    }> = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page++) {
+      const res = await client.branchOutputs({
+        anyBranch: [marker],
+        pageSize: 100,
+        cursor,
+        includeBurn: true
+      });
+      const items = [...res.items, ...(page === 0 ? res.unconfirmedItems : [])];
+      for (const item of items) {
+        const branches = item.record.branches.map(branch => branch.toLowerCase());
+        if (!item.record.isBurn || branches.length !== 3 || branches[0] !== marker) continue;
+        if (!branches.every(branch => /^[0-9a-f]{64}$/.test(branch))) continue;
+        notifications.push({
+          txid: item.record.txid.toLowerCase(),
+          vout: item.record.outIdx,
+          branches: [branches[0]!, branches[1]!, branches[2]!],
+          confirmed: Boolean(item.record.creation?.height)
+        });
+      }
+      if (res.exhausted || !res.nextCursor) break;
+      cursor = res.nextCursor;
+    }
+    return notifications;
+  });
+}
+
 export async function broadcastLotusTx(rawTxHex: string, urls: string[]): Promise<string> {
   return withLotusClient(urls, async client => {
     const result = await client.broadcastTx(rawTxHex);
@@ -299,7 +340,12 @@ export function estimateLotusFeeAtoms(inputCount: number, outputCount: number, a
   return Math.max(LOTUS_DEFAULT_FEE_ATOMS, Math.ceil((costUnits * atomsPerKcu) / 1000));
 }
 
-export function signLotusPayment(tx: UnsignedTx, xPrivKey: string, network: Network = 'livenet'): {
+export function signLotusPayment(
+  tx: UnsignedTx,
+  xPrivKey: string,
+  network: Network = 'livenet',
+  lotusSeedHex?: string
+): {
   raw: string;
   txid: string;
 } {
@@ -308,7 +354,21 @@ export function signLotusPayment(tx: UnsignedTx, xPrivKey: string, network: Netw
   }
   const chain = lotusChainForNetwork(network);
   const spends = tx.inputs.map(input => {
-    const secret = derivePrivateKey(xPrivKey, input.path);
+    const paymentCodeSpend = input.path.startsWith('payment-code/');
+    let secret: Uint8Array;
+    if (paymentCodeSpend) {
+      if (!lotusSeedHex) throw new Error('Lotus Recovery Code seed is required to spend a payment-code coin');
+      if (!input.ephemeralPublicKey) {
+        throw new Error('Payment-code input is missing its notification key');
+      }
+      secret = paymentCodeModule.recoverLotusPaymentCodeSecret({
+        seed: hexToBytes(lotusSeedHex),
+        ephemeralPublicKey: input.ephemeralPublicKey,
+        network
+      });
+    } else {
+      secret = derivePrivateKey(xPrivKey, input.path);
+    }
     const publicKey = xOnlyFromCompressed(publicKeyFromPrivate(secret));
     const template = lotusKeyhashTemplate(publicKey);
     const root = lotusBranchLeaf(chain, template.script);
@@ -324,17 +384,34 @@ export function signLotusPayment(tx: UnsignedTx, xPrivKey: string, network: Netw
       signer: {
         publicKey,
         sign: (digest: Uint8Array) => schnorr.sign(digest, secret)
+      },
+      secret
+    };
+  });
+  try {
+    const outputs = tx.outputs.map(output => {
+      if (output.lotusBurnBranches) {
+        return {
+          value: 0n,
+          burn: true as const,
+          branches: paymentCodeModule.lotusPaymentCodeBurnBranches(output.lotusBurnBranches),
+          paths: [] as []
+        };
       }
-    };
-  });
-  const outputs = tx.outputs.map(output => {
-    const decoded = decodeLotusWalletAddress(output.address, network);
-    return {
-      value: BigInt(output.satoshis),
-      branches: [hexToBytes(decoded.rootHex)],
-      paths: [[0]]
-    };
-  });
-  const signed = signLotusTransaction({ chain, inputs: spends, outputs });
-  return { raw: bytesToHex(signed.raw), txid: bytesToHex(signed.txid) };
+      const decoded = decodeLotusWalletAddress(output.address, network);
+      return {
+        value: BigInt(output.satoshis),
+        branches: [hexToBytes(decoded.rootHex)],
+        paths: [[0]]
+      };
+    });
+    const signed = signLotusTransaction({
+      chain,
+      inputs: spends.map(({ secret: _secret, ...spend }) => spend),
+      outputs
+    });
+    return { raw: bytesToHex(signed.raw), txid: bytesToHex(signed.txid) };
+  } finally {
+    for (const spend of spends) spend.secret.fill(0);
+  }
 }

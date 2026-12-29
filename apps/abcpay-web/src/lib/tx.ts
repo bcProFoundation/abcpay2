@@ -2,6 +2,8 @@ import type { TxProposal } from '@bcpros/abcpay-models';
 import {
   assembleTxHex,
   mergeCopayerSignatures,
+  createLotusPaymentCodeSend,
+  isLotusPaymentCode,
   signLotusPayment,
   signTxInputs,
   unsignedTxFromProposal,
@@ -23,7 +25,8 @@ export function proposalToUnsignedTx(proposal: TxProposal) {
     outputs: proposal.outputs,
     amount: proposal.amount,
     fee: proposal.fee,
-    changeAddress: proposal.changeAddress
+    changeAddress: proposal.changeAddress,
+    lotusPaymentCode: proposal.lotusPaymentCode
   });
 }
 
@@ -53,7 +56,12 @@ export async function signAndMaybeBroadcast(
   const wallet = await api.getWallet(auth);
   const verified = await verifyProposalBeforeSign({ proposal, intent, auth, wallet });
   if (proposal.coin === 'xpi') {
-    const signedLotus = signLotusPayment(verified.verifiedTx, creds.xPrivKey, proposal.network as 'livenet' | 'testnet');
+    const signedLotus = signLotusPayment(
+      verified.verifiedTx,
+      creds.xPrivKey,
+      proposal.network as 'livenet' | 'testnet',
+      creds.lotusSeedHex
+    );
     const signed = await api.signTxProposal(auth, proposal.id, [signedLotus.raw]);
     rememberProposalChangeAddress(auth.walletId, proposal);
     if (signed.status !== 'accepted') return signed;
@@ -78,26 +86,49 @@ export async function createAndSendPayment(opts: {
   feePerKb?: number;
 }): Promise<{ proposal: TxProposal; txid?: string }> {
   const wallet = await api.getWallet(opts.auth);
+  const network = (wallet.network as 'livenet' | 'testnet') ?? 'livenet';
+  const paymentCodeSend =
+    wallet.coin === 'xpi' && isLotusPaymentCode(opts.toAddress, network)
+      ? createLotusPaymentCodeSend(opts.toAddress, BigInt(Math.max(opts.satoshis, 1)), network)
+      : undefined;
+  const destination = paymentCodeSend?.destinationAddress ?? opts.toAddress;
   const created = await api.createTxProposal(opts.auth, {
     proposals: [
       {
         outputs: [
           {
-            toAddress: opts.toAddress,
+            toAddress: destination,
             amount: opts.sendMax ? 0 : opts.satoshis,
             message: opts.message
           }
         ],
         sendMax: opts.sendMax,
-        feePerKb: opts.feePerKb
+        feePerKb: opts.feePerKb,
+        lotusPaymentCode: paymentCodeSend
+          ? {
+              paymentCode: paymentCodeSend.paymentCode,
+              ephemeralPublicKey: paymentCodeSend.ephemeralPublicKey,
+              destinationAddress: paymentCodeSend.destinationAddress,
+              notificationBranches: paymentCodeSend.notificationBranches
+            }
+          : undefined
       }
     ]
   });
   const intent: SendIntent = {
-    toAddress: opts.toAddress,
+    toAddress: destination,
     amountSat: opts.sendMax ? undefined : opts.satoshis,
     sendMax: opts.sendMax,
-    feePerKb: opts.feePerKb
+    feePerKb: opts.feePerKb,
+    lotusPaymentCode: paymentCodeSend
+      ? {
+          paymentCode: paymentCodeSend.paymentCode,
+          destinationAddress: paymentCodeSend.destinationAddress,
+          ephemeralPublicKey: paymentCodeSend.ephemeralPublicKey,
+          ephemeralSecretHex: paymentCodeSend.ephemeralSecretHex,
+          notificationBranches: paymentCodeSend.notificationBranches
+        }
+      : undefined
   };
   const proposal = await signAndMaybeBroadcast(
     created,
