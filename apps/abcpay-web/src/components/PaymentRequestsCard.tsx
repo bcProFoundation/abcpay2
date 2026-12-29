@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COIN_CONFIGS } from '@bcpros/abcpay-models';
 import type { WalletResponse } from '@bcpros/abcpay-models';
 import { formatAmount } from '@bcpros/abcpay-wallet-core';
@@ -68,35 +68,64 @@ export function PaymentRequestsCard({ walletId }: { walletId: string }) {
   const [memo, setMemo] = useState('');
   const [useMainAddress, setUseMainAddress] = useState(false);
 
-  const auth = authFor(walletId);
-  const creds = credentialsFor(walletId);
+  // credentialsFor and authFor return new objects on every render, so keep one copy
+  // per copayer. Depending on those objects re-ran the sync after every render.
+  const copayerId = authFor(walletId)?.copayerId;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const auth = useMemo(() => authFor(walletId), [walletId, copayerId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const creds = useMemo(() => credentialsFor(walletId), [walletId, copayerId]);
+  const syncingRef = useRef(false);
+  const queuedRef = useRef(false);
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
+  const walletIdRef = useRef(walletId);
+  walletIdRef.current = walletId;
 
   const refresh = useCallback(async () => {
     if (!auth || !creds) return;
+    // A sync already running belongs to this or a previous wallet. Run again for the
+    // current wallet once it finishes, instead of dropping this request.
+    if (syncingRef.current) {
+      queuedRef.current = true;
+      return;
+    }
+    syncingRef.current = true;
+    const forWallet = walletId;
+    const current = () => walletIdRef.current === forWallet;
     setBusy(previous => previous ?? 'sync');
     setError('');
     try {
       const wallet = await api.getWallet(auth);
+      if (!current()) return;
       setRemote(wallet);
       await syncPaymentRequests({
         auth,
         creds,
         wallet,
-        payjoinResponder: loadSettings(walletId).responder
+        payjoinResponder: loadSettings(forWallet).responder
       });
-      setRecords(listPaymentRequests(walletId));
+      if (current()) setRecords(listPaymentRequests(forWallet));
     } catch (err) {
-      setError((err as Error).message);
+      if (current()) setError((err as Error).message);
     } finally {
+      syncingRef.current = false;
       setBusy(previous => (previous === 'sync' ? null : previous));
+      if (queuedRef.current) {
+        queuedRef.current = false;
+        void refreshRef.current();
+      }
     }
   }, [auth, creds, walletId]);
+  refreshRef.current = refresh;
 
   useEffect(() => {
+    setRemote(null);
+    setRecords(listPaymentRequests(walletId));
+    setError('');
     void refresh();
     const timer = window.setInterval(() => void refresh(), SYNC_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, walletId]);
 
   const updateSettings = (patch: Partial<PayjoinSettings>) => {
     const next = { ...settings, ...patch };

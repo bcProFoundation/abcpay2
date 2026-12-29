@@ -722,9 +722,10 @@ export function createApp() {
   app.get('/v5/envelopes/', async c => {
     try {
       const caller = await envelopeService.resolveIdentityKey(v5Identity(c));
-      if (!caller) {
-        return c.json({ code: 'NOT_AUTHORIZED', message: 'Unknown envelope identity' }, 401);
-      }
+      // A copayer that has not registered its envelope identity cannot have received
+      // anything yet. Several accounts of one seed share an identity, so listing must
+      // not claim it for whichever account happens to open Receive first.
+      if (!caller) return c.json({ envelopes: [] });
       const since = c.req.query('since');
       const items = await envelopeService.listPending(
         caller.identityKey,

@@ -23,13 +23,19 @@ export function ReceivePage() {
   const { wallets, getWalletCredentials } = useWallets();
   const { subscribe } = useNotifications();
   const wallet = wallets.find(w => w.id === id);
+  const walletFound = Boolean(wallet);
   const [address, setAddress] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [payment, setPayment] = useState<PaymentToast | null>(null);
 
+  // Keyed on the wallet id, not the wallet object: balance refreshes replace that
+  // object, and re-running this effect would create a new address on every refresh.
   useEffect(() => {
-    if (!wallet || !id) return;
+    if (!walletFound || !id) return;
+    setAddress('');
+    setError('');
+    setLoading(true);
 
     const creds = getWalletCredentials(id);
     if (!creds) {
@@ -42,7 +48,7 @@ export function ReceivePage() {
       .then(setAddress)
       .catch(err => setError((err as Error).message))
       .finally(() => setLoading(false));
-  }, [wallet, id, getWalletCredentials]);
+  }, [walletFound, id, getWalletCredentials]);
 
   useEffect(() => {
     if (!id) return;

@@ -25,6 +25,7 @@ export function WalletDetailPage() {
   const [spendable, setSpendable] = useState<number | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
 
   const auth = id ? authFor(id) : undefined;
   const creds = id ? credentialsFor(id) : undefined;
@@ -52,6 +53,7 @@ export function WalletDetailPage() {
       setTokens(balance.tokens ?? []);
       // Detail page fetches balance directly — do not rely on stale context balance (0 after restore).
       setSpendable(balance.totalAmount);
+      setError('');
       void refreshBalances();
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
@@ -258,11 +260,11 @@ export function WalletDetailPage() {
                         disabled={Boolean(busy)}
                         onClick={async () => {
                           setBusy(p.id);
-                          setError('');
+                          setActionError('');
                           try {
                             await broadcastProposal(p, auth, remote?.copayers ?? []);
                           } catch (err) {
-                            setError((err as Error).message);
+                            setActionError((err as Error).message);
                           } finally {
                             await load();
                             await refreshBalances();
@@ -278,7 +280,7 @@ export function WalletDetailPage() {
                         disabled={Boolean(busy) || Boolean(p.signatures?.[wallet.copayerId])}
                         onClick={async () => {
                           setBusy(p.id);
-                          setError('');
+                          setActionError('');
                           try {
                             await signAndMaybeBroadcast(
                               p,
@@ -288,7 +290,7 @@ export function WalletDetailPage() {
                               intentFromProposal(p)
                             );
                           } catch (err) {
-                            setError((err as Error).message);
+                            setActionError((err as Error).message);
                           } finally {
                             await load();
                             await refreshBalances();
@@ -325,6 +327,7 @@ export function WalletDetailPage() {
         </div>
       )}
 
+      {actionError && <p className="mx-4 mt-4 text-red-400 text-sm">{actionError}</p>}
       {error && <p className="mx-4 mt-4 text-red-400 text-sm">{error}</p>}
     </div>
   );
