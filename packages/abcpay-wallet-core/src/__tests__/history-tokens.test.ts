@@ -78,4 +78,65 @@ describe('wallet history token amounts', () => {
       }
     ]);
   });
+
+  it('keeps the coin direction when a token receive spends more XEC than it returns', () => {
+    const item = summarizeWalletHistoryTx(
+      {
+        txid: 'aa'.repeat(32),
+        inputs: [{ outputScript: WALLET, sats: 10_000 }],
+        outputs: [
+          {
+            outputScript: WALLET,
+            sats: 546,
+            token: { tokenId: TOKEN, atoms: 1_000n }
+          }
+        ]
+      },
+      new Set([WALLET])
+    );
+
+    expect(item.action).toBe('sent');
+    expect(item.amount).toBe(9454);
+    expect(item.tokenChanges?.[0]?.action).toBe('received');
+  });
+
+  it('classifies a mint-baton transfer from baton ownership', () => {
+    const received = summarizeWalletHistoryTx(
+      {
+        txid: 'bb'.repeat(32),
+        inputs: [{ outputScript: OTHER, sats: 1000 }],
+        outputs: [
+          {
+            outputScript: WALLET,
+            sats: 546,
+            token: { tokenId: TOKEN, atoms: 0n, isMintBaton: true }
+          }
+        ]
+      },
+      new Set([WALLET])
+    );
+    const sent = summarizeWalletHistoryTx(
+      {
+        txid: 'cc'.repeat(32),
+        inputs: [
+          {
+            outputScript: WALLET,
+            sats: 546,
+            token: { tokenId: TOKEN, atoms: 0n, isMintBaton: true }
+          }
+        ],
+        outputs: [
+          {
+            outputScript: OTHER,
+            sats: 546,
+            token: { tokenId: TOKEN, atoms: 0n, isMintBaton: true }
+          }
+        ]
+      },
+      new Set([WALLET])
+    );
+
+    expect(received.tokenChanges?.[0]?.action).toBe('received');
+    expect(sent.tokenChanges?.[0]?.action).toBe('sent');
+  });
 });

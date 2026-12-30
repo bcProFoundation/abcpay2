@@ -404,7 +404,11 @@ export function summarizeWalletHistoryTx(
     const incoming = tokenReceived.get(tokenId) ?? { atoms: 0n, baton: false };
     const outgoing = tokenSpent.get(tokenId) ?? { atoms: 0n, baton: false };
     const delta = incoming.atoms - outgoing.atoms;
-    const action = delta > 0n ? 'received' : delta < 0n ? 'sent' : 'moved';
+    let action: 'received' | 'sent' | 'moved' = delta > 0n ? 'received' : delta < 0n ? 'sent' : 'moved';
+    if (delta === 0n && incoming.atoms === 0n && outgoing.atoms === 0n) {
+      if (incoming.baton && !outgoing.baton) action = 'received';
+      else if (outgoing.baton && !incoming.baton) action = 'sent';
+    }
     const atoms = delta === 0n ? (incoming.atoms > 0n ? incoming.atoms : outgoing.atoms) : delta < 0n ? -delta : delta;
     return {
       tokenId,
@@ -414,10 +418,9 @@ export function summarizeWalletHistoryTx(
     } as const;
   });
 
-  const tokenAction = tokenChanges.find(change => change.action !== 'moved')?.action;
   return {
     txid: tx.txid,
-    action: tokenAction ?? (net > 0 ? 'received' : net < 0 ? 'sent' : 'moved'),
+    action: net > 0 ? 'received' : net < 0 ? 'sent' : 'moved',
     amount: Math.abs(net),
     fees: Math.max(0, inputSum - outputSum),
     time: tx.block?.timestamp ? Number(tx.block.timestamp) : Number(tx.timeFirstSeen || Date.now()),
@@ -436,7 +439,13 @@ export async function getWalletTxHistory(
     const items: TxHistoryItem[] = [];
     const seen = new Set<string>();
     for (const address of addresses) {
-      const history = await getTxHistoryForAddress(chain, address, config);
+      let history: TxHistoryItem[];
+      try {
+        history = await getTxHistoryForAddress(chain, address, config);
+      } catch {
+        // Keep the rest of the wallet history if one address lookup fails.
+        continue;
+      }
       for (const item of history) {
         if (seen.has(item.txid)) continue;
         seen.add(item.txid);

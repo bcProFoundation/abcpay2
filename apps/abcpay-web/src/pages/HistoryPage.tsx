@@ -72,7 +72,9 @@ export function HistoryPage() {
                               {change.action === 'received' ? '+' : change.action === 'sent' ? '-' : ''}
                               {change.isMintBaton && change.atoms === '0'
                                 ? 'Mint baton'
-                                : formatTokenAtoms(change.atoms, change.decimals)}{' '}
+                                : change.decimals === undefined
+                                  ? `${formatTokenAtoms(change.atoms)} atoms`
+                                  : formatTokenAtoms(change.atoms, change.decimals)}{' '}
                               {tokenLabel(change)}
                             </span>
                           </div>
