@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import type { TxHistoryItem } from '@bcpros/abcpay-models';
-import { formatAmount } from '@bcpros/abcpay-wallet-core';
+import { formatAmount, historyTokenLabel } from '@bcpros/abcpay-wallet-core';
 import { TokenIcon } from '../components/TokenIcon';
 import { useWallets } from '../context/WalletContext';
 import { useNotifications } from '../context/NotificationContext';
 import { api } from '../lib/api';
-import { formatTokenAtoms, tokenLabel } from '../lib/token-format';
+import { formatTokenAtoms } from '../lib/token-format';
 
 export function HistoryPage() {
   const { id } = useParams<{ id: string }>();
-  const { wallets, authFor } = useWallets();
+  const { wallets, authFor, tokenVisibility } = useWallets();
   const { subscribe } = useNotifications();
   const wallet = wallets.find(w => w.id === id);
   const [items, setItems] = useState<TxHistoryItem[]>([]);
@@ -75,7 +75,7 @@ export function HistoryPage() {
                                 : change.decimals === undefined
                                   ? `${formatTokenAtoms(change.atoms)} atoms`
                                   : formatTokenAtoms(change.atoms, change.decimals)}{' '}
-                              {tokenLabel(change)}
+                              {historyTokenLabel(change, tokenVisibility)}
                             </span>
                           </div>
                         ))}

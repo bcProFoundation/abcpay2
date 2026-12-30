@@ -8,6 +8,7 @@ import {
   deriveWalletAddress,
   groupAccountsByWallet,
   hiddenTokenCount,
+  historyTokenLabel,
   isSupportedSingleSigPath,
   isTokenVisible,
   relativePath,
@@ -182,6 +183,21 @@ describe('one seed = one Wallet, derivations are Accounts', () => {
     const settings = withTokenVisibility(DEFAULT_TOKEN_VISIBILITY, 'tok-b', true);
     expect(visibleTokens(tokens, settings).map(t => t.tokenId)).toEqual(['tok-b']);
     expect(withTokenVisibility(settings, 'tok-b', false)).toEqual(DEFAULT_TOKEN_VISIBILITY);
+  });
+
+  it('shows history tickers only for enabled tokens', () => {
+    const token = {
+      tokenId: '0c8d48bb12f4a8e1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa805a',
+      ticker: 'EAT',
+      name: 'EAT Token'
+    };
+    expect(historyTokenLabel(token, DEFAULT_TOKEN_VISIBILITY)).toBe('0c8d48bb…');
+    const enabled = withTokenVisibility(DEFAULT_TOKEN_VISIBILITY, token.tokenId, true);
+    expect(historyTokenLabel(token, enabled)).toBe('EAT');
+    expect(historyTokenLabel({ tokenId: token.tokenId, name: 'EAT Token' }, enabled)).toBe('EAT Token');
+    expect(
+      historyTokenLabel(token, withTokenVisibility(DEFAULT_TOKEN_VISIBILITY, token.tokenId.toUpperCase(), true))
+    ).toBe('EAT');
   });
 
   it('identifies supported single-sig paths and derives the 4 single-sig candidates', () => {

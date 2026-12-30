@@ -12,7 +12,31 @@ export interface TokenVisibilitySettings {
 export const DEFAULT_TOKEN_VISIBILITY: TokenVisibilitySettings = { visibleTokenIds: [] };
 
 export function isTokenVisible(settings: TokenVisibilitySettings, tokenId: string): boolean {
-  return settings.visibleTokenIds.includes(tokenId);
+  const needle = tokenId.trim().toLowerCase();
+  return settings.visibleTokenIds.some(id => id.trim().toLowerCase() === needle);
+}
+
+/** Short token id for UI. Full ids are long and easy to misread. */
+export function abbreviateTokenId(tokenId: string, chars = 8): string {
+  const id = tokenId.trim();
+  if (id.length <= chars) return id;
+  return `${id.slice(0, chars)}…`;
+}
+
+/**
+ * History label for a token movement.
+ * Tickers and names are shown only for tokens the user enabled in Settings.
+ * Unenabled tokens show an abbreviated token id so a lookalike ticker cannot
+ * impersonate a trusted asset.
+ */
+export function historyTokenLabel(
+  token: { tokenId: string; ticker?: string; name?: string },
+  settings: TokenVisibilitySettings
+): string {
+  if (!isTokenVisible(settings, token.tokenId)) {
+    return abbreviateTokenId(token.tokenId);
+  }
+  return token.ticker || token.name || abbreviateTokenId(token.tokenId);
 }
 
 export function visibleTokens<T extends Pick<TokenBalance, 'tokenId'>>(
