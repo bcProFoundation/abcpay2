@@ -25,18 +25,19 @@ export function abbreviateTokenId(tokenId: string, chars = 8): string {
 
 /**
  * History label for a token movement.
- * Tickers and names are shown only for tokens the user enabled in Settings.
- * Unenabled tokens show an abbreviated token id so a lookalike ticker cannot
- * impersonate a trusted asset.
+ * Enabled tokens show ticker or name. Disabled tokens lead with the abbreviated
+ * token id, then the ticker in parentheses when one is known.
  */
 export function historyTokenLabel(
   token: { tokenId: string; ticker?: string; name?: string },
   settings: TokenVisibilitySettings
 ): string {
+  const id = abbreviateTokenId(token.tokenId);
   if (!isTokenVisible(settings, token.tokenId)) {
-    return abbreviateTokenId(token.tokenId);
+    const ticker = token.ticker?.trim();
+    return ticker ? `${id} (${ticker})` : id;
   }
-  return token.ticker || token.name || abbreviateTokenId(token.tokenId);
+  return token.ticker || token.name || id;
 }
 
 export function visibleTokens<T extends Pick<TokenBalance, 'tokenId'>>(

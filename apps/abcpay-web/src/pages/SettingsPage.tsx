@@ -198,7 +198,8 @@ export function SettingsPage() {
           <p className="text-xs text-[var(--abcpay-muted)] mb-3">
             App-level setting — applies to every Account in this app. Tokens are hidden by
             default; tick the ones you want to show under each Account. History shows a
-            ticker only for enabled tokens.
+            ticker first for enabled tokens. Disabled tokens show the token id, then the
+            ticker, with a note to enable them here.
           </p>
           {knownTokens.length === 0 ? (
             <p className="text-sm text-[var(--abcpay-muted)]">
