@@ -15,22 +15,47 @@ export function HistoryPage() {
   const wallet = wallets.find(w => w.id === id);
   const [items, setItems] = useState<TxHistoryItem[]>([]);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
 
   const copayerId = id ? authFor(id)?.copayerId : undefined;
 
   useEffect(() => {
     if (!id) return;
     const auth = authFor(id);
-    if (!auth) return;
+    if (!auth) {
+      setLoading(false);
+      setError('Wallet credentials not found');
+      return;
+    }
 
-    const load = () =>
-      api
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+
+    const load = (initial: boolean) => {
+      if (initial) setLoading(true);
+      return api
         .getHistory(auth)
-        .then(setItems)
-        .catch(err => setError((err as Error).message));
+        .then(next => {
+          if (cancelled) return;
+          setItems(next);
+          setError('');
+        })
+        .catch(err => {
+          if (cancelled) return;
+          setError((err as Error).message);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    };
 
-    void load();
-    return subscribe(id, () => void load());
+    void load(true);
+    const unsubscribe = subscribe(id, () => void load(false));
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, copayerId]);
 
@@ -45,7 +70,9 @@ export function HistoryPage() {
       </header>
       <div className="px-4 py-4 space-y-3">
         {error && <p className="text-red-400 text-sm">{error}</p>}
-        {items.length === 0 && !error ? (
+        {loading && items.length === 0 && !error ? (
+          <p className="text-center text-[var(--abcpay-muted)] py-12">Loading transaction history</p>
+        ) : items.length === 0 && !error ? (
           <p className="text-center text-[var(--abcpay-muted)] py-12">No transactions yet</p>
         ) : (
           items.map(item => {
