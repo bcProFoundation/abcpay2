@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import type { TxHistoryItem } from '@bcpros/abcpay-models';
-import { formatAmount, historyTokenLabel } from '@bcpros/abcpay-wallet-core';
+import { formatAmount, historyTokenLabel, isTokenVisible } from '@bcpros/abcpay-wallet-core';
 import { TokenIcon } from '../components/TokenIcon';
 import { useWallets } from '../context/WalletContext';
 import { useNotifications } from '../context/NotificationContext';
@@ -84,28 +84,38 @@ export function HistoryPage() {
                   <div className="min-w-0">
                     {primary ? (
                       <div className="space-y-1">
-                        {tokenChanges.map(change => (
-                          <div key={change.tokenId} className="flex items-center gap-2">
-                            <TokenIcon tokenId={change.tokenId} size={32} className="w-5 h-5" />
-                            <span
-                              className={
-                                change.action === 'received'
-                                  ? 'text-green-400'
-                                  : change.action === 'sent'
-                                    ? 'text-red-300'
-                                    : 'text-[var(--abcpay-muted)]'
-                              }
-                            >
-                              {change.action === 'received' ? '+' : change.action === 'sent' ? '-' : ''}
-                              {change.isMintBaton && change.atoms === '0'
-                                ? 'Mint baton'
-                                : change.decimals === undefined
-                                  ? `${formatTokenAtoms(change.atoms)} atoms`
-                                  : formatTokenAtoms(change.atoms, change.decimals)}{' '}
-                              {historyTokenLabel(change, tokenVisibility)}
-                            </span>
-                          </div>
-                        ))}
+                        {tokenChanges.map(change => {
+                          const disabled = !isTokenVisible(tokenVisibility, change.tokenId);
+                          return (
+                            <div key={change.tokenId}>
+                              <div className="flex items-center gap-2">
+                                <TokenIcon tokenId={change.tokenId} size={32} className="w-5 h-5" />
+                                <span
+                                  className={
+                                    change.action === 'received'
+                                      ? 'text-green-400'
+                                      : change.action === 'sent'
+                                        ? 'text-red-300'
+                                        : 'text-[var(--abcpay-muted)]'
+                                  }
+                                >
+                                  {change.action === 'received' ? '+' : change.action === 'sent' ? '-' : ''}
+                                  {change.isMintBaton && change.atoms === '0'
+                                    ? 'Mint baton'
+                                    : change.decimals === undefined
+                                      ? `${formatTokenAtoms(change.atoms)} atoms`
+                                      : formatTokenAtoms(change.atoms, change.decimals)}{' '}
+                                  {historyTokenLabel(change, tokenVisibility)}
+                                </span>
+                              </div>
+                              {disabled && (
+                                <p className="text-xs text-[var(--abcpay-muted)] pl-7">
+                                  Disabled token. Enable in Settings.
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
                         {item.amount > 0 && (
                           <p className="text-xs text-[var(--abcpay-muted)]">
                             {item.action === 'received' ? '+' : item.action === 'sent' ? '-' : ''}
