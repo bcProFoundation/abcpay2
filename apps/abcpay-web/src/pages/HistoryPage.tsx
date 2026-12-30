@@ -6,6 +6,7 @@ import { TokenIcon } from '../components/TokenIcon';
 import { useWallets } from '../context/WalletContext';
 import { useNotifications } from '../context/NotificationContext';
 import { api } from '../lib/api';
+import { loadHistoryCache, saveHistoryCache } from '../lib/history-cache';
 import { formatTokenAtoms } from '../lib/token-format';
 
 export function HistoryPage() {
@@ -13,7 +14,8 @@ export function HistoryPage() {
   const { wallets, authFor, tokenVisibility } = useWallets();
   const { subscribe } = useNotifications();
   const wallet = wallets.find(w => w.id === id);
-  const [items, setItems] = useState<TxHistoryItem[]>([]);
+  const [items, setItems] = useState<TxHistoryItem[]>(() => (id ? loadHistoryCache(id) ?? [] : []));
+  const [hasCache, setHasCache] = useState(() => Boolean(id && loadHistoryCache(id)));
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -29,6 +31,9 @@ export function HistoryPage() {
     }
 
     let cancelled = false;
+    const cached = loadHistoryCache(id);
+    setItems(cached ?? []);
+    setHasCache(cached !== null);
     setLoading(true);
     setError('');
 
@@ -39,6 +44,8 @@ export function HistoryPage() {
         .then(next => {
           if (cancelled) return;
           setItems(next);
+          saveHistoryCache(id, next);
+          setHasCache(true);
           setError('');
         })
         .catch(err => {
@@ -70,7 +77,7 @@ export function HistoryPage() {
       </header>
       <div className="px-4 py-4 space-y-3">
         {error && <p className="text-red-400 text-sm">{error}</p>}
-        {loading && items.length === 0 && !error ? (
+        {loading && items.length === 0 && !hasCache && !error ? (
           <p className="text-center text-[var(--abcpay-muted)] py-12">Loading transaction history</p>
         ) : items.length === 0 && !error ? (
           <p className="text-center text-[var(--abcpay-muted)] py-12">No transactions yet</p>
