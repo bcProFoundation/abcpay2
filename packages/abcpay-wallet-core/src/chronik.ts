@@ -337,6 +337,142 @@ export async function broadcastTx(
   return result.txid;
 }
 
+export interface HistoryTokenMove {
+  tokenId: string;
+  atoms: bigint | string | number;
+  isMintBaton?: boolean;
+}
+
+export interface HistoryTxLike {
+  txid: string;
+  timeFirstSeen?: number | bigint;
+  block?: { height: number; timestamp?: number | bigint };
+  inputs: Array<{
+    outputScript?: string;
+    sats?: number | bigint;
+    token?: HistoryTokenMove;
+  }>;
+  outputs: Array<{
+    outputScript: string;
+    sats: number | bigint;
+    token?: HistoryTokenMove;
+  }>;
+}
+
+function historyAtoms(value: bigint | string | number | undefined): bigint {
+  if (value === undefined) return 0n;
+  return BigInt(value);
+}
+
+/** Wallet-level history row: XEC/DOGE net plus token atom changes across every wallet script. */
+export function summarizeWalletHistoryTx(
+  tx: HistoryTxLike,
+  walletScripts: ReadonlySet<string>
+): TxHistoryItem {
+  let received = 0;
+  let spent = 0;
+  const tokenReceived = new Map<string, { atoms: bigint; baton: boolean }>();
+  const tokenSpent = new Map<string, { atoms: bigint; baton: boolean }>();
+
+  const addToken = (
+    map: Map<string, { atoms: bigint; baton: boolean }>,
+    token: HistoryTokenMove | undefined
+  ) => {
+    if (!token?.tokenId) return;
+    const current = map.get(token.tokenId) ?? { atoms: 0n, baton: false };
+    current.atoms += historyAtoms(token.atoms);
+    current.baton = current.baton || Boolean(token.isMintBaton);
+    map.set(token.tokenId, current);
+  };
+
+  for (const output of tx.outputs) {
+    if (!walletScripts.has(output.outputScript.toLowerCase())) continue;
+    received += Number(output.sats);
+    addToken(tokenReceived, output.token);
+  }
+  for (const input of tx.inputs) {
+    if (!walletScripts.has((input.outputScript ?? '').toLowerCase())) continue;
+    spent += Number(input.sats ?? 0);
+    addToken(tokenSpent, input.token);
+  }
+
+  const inputSum = tx.inputs.reduce((sum, input) => sum + Number(input.sats ?? 0), 0);
+  const outputSum = tx.outputs.reduce((sum, output) => sum + Number(output.sats), 0);
+  const net = received - spent;
+  const tokenIds = new Set([...tokenReceived.keys(), ...tokenSpent.keys()]);
+  const tokenChanges = [...tokenIds].map(tokenId => {
+    const incoming = tokenReceived.get(tokenId) ?? { atoms: 0n, baton: false };
+    const outgoing = tokenSpent.get(tokenId) ?? { atoms: 0n, baton: false };
+    const delta = incoming.atoms - outgoing.atoms;
+    let action: 'received' | 'sent' | 'moved' = delta > 0n ? 'received' : delta < 0n ? 'sent' : 'moved';
+    if (delta === 0n && incoming.atoms === 0n && outgoing.atoms === 0n) {
+      if (incoming.baton && !outgoing.baton) action = 'received';
+      else if (outgoing.baton && !incoming.baton) action = 'sent';
+    }
+    const atoms = delta === 0n ? (incoming.atoms > 0n ? incoming.atoms : outgoing.atoms) : delta < 0n ? -delta : delta;
+    return {
+      tokenId,
+      atoms: atoms.toString(),
+      action,
+      isMintBaton: incoming.baton || outgoing.baton
+    } as const;
+  });
+
+  return {
+    txid: tx.txid,
+    action: net > 0 ? 'received' : net < 0 ? 'sent' : 'moved',
+    amount: Math.abs(net),
+    fees: Math.max(0, inputSum - outputSum),
+    time: tx.block?.timestamp ? Number(tx.block.timestamp) : Number(tx.timeFirstSeen || Date.now()),
+    confirmations: tx.block ? 1 : 0,
+    blockheight: tx.block?.height,
+    tokenChanges: tokenChanges.length > 0 ? tokenChanges : undefined
+  };
+}
+
+export async function getWalletTxHistory(
+  chain: SupportedChain,
+  addresses: string[],
+  config?: ChronikConfig
+): Promise<TxHistoryItem[]> {
+  if (chain === 'XPI') {
+    const items: TxHistoryItem[] = [];
+    const seen = new Set<string>();
+    for (const address of addresses) {
+      let history: TxHistoryItem[];
+      try {
+        history = await getTxHistoryForAddress(chain, address, config);
+      } catch {
+        // Keep the rest of the wallet history if one address lookup fails.
+        continue;
+      }
+      for (const item of history) {
+        if (seen.has(item.txid)) continue;
+        seen.add(item.txid);
+        items.push(item);
+      }
+    }
+    return items.sort((a, b) => b.time - a.time);
+  }
+
+  const coin = coinFromChain(chain);
+  const scripts = new Set(addresses.map(address => scriptPubKeyHexFromAddress(coin, address).toLowerCase()));
+  const txs = new Map<string, HistoryTxLike>();
+  for (const address of addresses) {
+    try {
+      const history = await scriptEndpoint(chain, address, config).history(0, 50);
+      for (const tx of history.txs) {
+        if (!txs.has(tx.txid)) txs.set(tx.txid, tx);
+      }
+    } catch {
+      // Keep the rest of the wallet history if one address lookup fails.
+    }
+  }
+  return [...txs.values()]
+    .map(tx => summarizeWalletHistoryTx(tx, scripts))
+    .sort((a, b) => b.time - a.time);
+}
+
 export async function getTxHistoryForAddress(
   chain: SupportedChain,
   address: string,
@@ -349,30 +485,12 @@ export async function getTxHistoryForAddress(
   const history = await scriptEndpoint(chain, address, config).history(0, 50);
   const coin = coinFromChain(chain);
   const scriptHex = scriptPubKeyHexFromAddress(coin, address).toLowerCase();
+  const scripts = new Set([scriptHex]);
 
-  return history.txs.map(tx => {
-    const received = tx.outputs.reduce(
-      (sum, out) => sum + (out.outputScript.toLowerCase() === scriptHex ? Number(out.sats) : 0),
-      0
-    );
-    const spent = tx.inputs.reduce(
-      (sum, input) => sum + ((input.outputScript ?? '').toLowerCase() === scriptHex ? Number(input.sats) : 0),
-      0
-    );
-    const inputSum = tx.inputs.reduce((sum, input) => sum + Number(input.sats), 0);
-    const outputSum = tx.outputs.reduce((sum, out) => sum + Number(out.sats), 0);
-    const net = received - spent;
-    return {
-      txid: tx.txid,
-      action: net >= 0 ? 'received' : 'sent',
-      amount: Math.abs(net),
-      fees: Math.max(0, inputSum - outputSum),
-      time: tx.block?.timestamp ? Number(tx.block.timestamp) : Number(tx.timeFirstSeen || Date.now()),
-      confirmations: tx.block ? 1 : 0,
-      blockheight: tx.block?.height,
-      address
-    } satisfies TxHistoryItem;
-  });
+  return history.txs.map(tx => ({
+    ...summarizeWalletHistoryTx(tx, scripts),
+    address
+  }));
 }
 
 export async function getFeeEstimate(chain: SupportedChain): Promise<number> {

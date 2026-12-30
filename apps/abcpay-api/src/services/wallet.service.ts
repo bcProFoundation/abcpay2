@@ -8,7 +8,7 @@ import {
   deriveWalletAddress,
   getBalancesForAddress,
   getTokenMetadata,
-  getTxHistoryForAddress,
+  getWalletTxHistory,
   getUtxosForAddress,
   isSupportedSingleSigPath,
   relativePath,
@@ -975,23 +975,33 @@ export class WalletService {
     const walletAddresses = await this.getWalletAddresses(walletId);
     if (walletAddresses.length === 0) return [];
     const chain = chainFromCoin(walletAddresses[0].coin as SupportedCoin);
-    const items: TxHistoryItem[] = [];
-    const seen = new Set<string>();
+    const items = await getWalletTxHistory(
+      chain,
+      walletAddresses.map(addr => addr.address),
+      chronikCfg()
+    );
+    if (chain !== 'XEC') return items;
 
-    for (const addr of walletAddresses) {
-      try {
-        const history = await getTxHistoryForAddress(chain, addr.address, chronikCfg());
-        for (const item of history) {
-          if (seen.has(item.txid)) continue;
-          seen.add(item.txid);
-          items.push(item);
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    return items.sort((a, b) => b.time - a.time);
+    const tokenIds = [
+      ...new Set(items.flatMap(item => (item.tokenChanges ?? []).map(change => change.tokenId)))
+    ];
+    const metadata = new Map(
+      await Promise.all(
+        tokenIds.map(async tokenId => [tokenId, await getTokenMetadata(chain, tokenId, chronikCfg())] as const)
+      )
+    );
+    return items.map(item => ({
+      ...item,
+      tokenChanges: item.tokenChanges?.map(change => {
+        const meta = metadata.get(change.tokenId);
+        return {
+          ...change,
+          ticker: meta?.ticker,
+          name: meta?.name,
+          decimals: meta?.decimals
+        };
+      })
+    }));
   }
 
   async getTxHistory(walletId: string) {

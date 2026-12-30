@@ -141,6 +141,20 @@ export const txHistoryItemSchema = z.object({
   message: z.string().optional(),
   feePerKb: z.number().optional(),
   createdOn: z.number().optional(),
+  /** Token movements for this wallet in the transaction. Amounts are absolute atom strings. */
+  tokenChanges: z
+    .array(
+      z.object({
+        tokenId: z.string(),
+        atoms: z.string(),
+        action: z.enum(['received', 'sent', 'moved']),
+        ticker: z.string().optional(),
+        name: z.string().optional(),
+        decimals: z.number().optional(),
+        isMintBaton: z.boolean().optional()
+      })
+    )
+    .optional(),
   outputs: z
     .array(
       z.object({

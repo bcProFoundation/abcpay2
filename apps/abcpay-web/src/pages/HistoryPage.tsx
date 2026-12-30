@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import type { TxHistoryItem } from '@bcpros/abcpay-models';
 import { formatAmount } from '@bcpros/abcpay-wallet-core';
+import { TokenIcon } from '../components/TokenIcon';
 import { useWallets } from '../context/WalletContext';
 import { useNotifications } from '../context/NotificationContext';
 import { api } from '../lib/api';
+import { formatTokenAtoms, tokenLabel } from '../lib/token-format';
 
 export function HistoryPage() {
   const { id } = useParams<{ id: string }>();
@@ -46,20 +48,59 @@ export function HistoryPage() {
         {items.length === 0 && !error ? (
           <p className="text-center text-[var(--abcpay-muted)] py-12">No transactions yet</p>
         ) : (
-          items.map(item => (
-            <div key={item.txid} className="p-4 bg-[var(--abcpay-surface)] rounded-2xl">
-              <div className="flex justify-between">
-                <span className={item.action === 'received' ? 'text-green-400' : 'text-red-300'}>
-                  {item.action === 'received' ? '+' : '-'}
-                  {formatAmount(wallet.coin, item.amount)}
-                </span>
-                <span className="text-xs text-[var(--abcpay-muted)]">
-                  {item.confirmations ? 'Confirmed' : 'Unconfirmed'}
-                </span>
+          items.map(item => {
+            const tokenChanges = item.tokenChanges ?? [];
+            const primary = tokenChanges[0];
+            return (
+              <div key={item.txid} className="p-4 bg-[var(--abcpay-surface)] rounded-2xl">
+                <div className="flex justify-between gap-3">
+                  <div className="min-w-0">
+                    {primary ? (
+                      <div className="space-y-1">
+                        {tokenChanges.map(change => (
+                          <div key={change.tokenId} className="flex items-center gap-2">
+                            <TokenIcon tokenId={change.tokenId} size={32} className="w-5 h-5" />
+                            <span
+                              className={
+                                change.action === 'received'
+                                  ? 'text-green-400'
+                                  : change.action === 'sent'
+                                    ? 'text-red-300'
+                                    : 'text-[var(--abcpay-muted)]'
+                              }
+                            >
+                              {change.action === 'received' ? '+' : change.action === 'sent' ? '-' : ''}
+                              {change.isMintBaton && change.atoms === '0'
+                                ? 'Mint baton'
+                                : change.decimals === undefined
+                                  ? `${formatTokenAtoms(change.atoms)} atoms`
+                                  : formatTokenAtoms(change.atoms, change.decimals)}{' '}
+                              {tokenLabel(change)}
+                            </span>
+                          </div>
+                        ))}
+                        {item.amount > 0 && (
+                          <p className="text-xs text-[var(--abcpay-muted)]">
+                            {item.action === 'received' ? '+' : item.action === 'sent' ? '-' : ''}
+                            {formatAmount(wallet.coin, item.amount)}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <span className={item.action === 'received' ? 'text-green-400' : 'text-red-300'}>
+                        {item.action === 'received' ? '+' : item.action === 'sent' ? '-' : ''}
+                        {formatAmount(wallet.coin, item.amount)}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-xs text-[var(--abcpay-muted)] shrink-0">
+                    {item.confirmations ? 'Confirmed' : 'Unconfirmed'}
+                  </span>
+                </div>
+                <p className="font-mono text-xs text-[var(--abcpay-muted)] mt-2 break-all">{item.txid}</p>
               </div>
-              <p className="font-mono text-xs text-[var(--abcpay-muted)] mt-2 break-all">{item.txid}</p>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>
