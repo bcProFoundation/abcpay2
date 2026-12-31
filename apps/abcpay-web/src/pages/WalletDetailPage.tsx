@@ -10,7 +10,14 @@ import { intentFromProposal, mergeJoinRecordUntilComplete } from '../lib/proposa
 import { broadcastProposal, signAndMaybeBroadcast } from '../lib/tx';
 import { TokenIcon } from '../components/TokenIcon';
 import { formatTokenAtoms, tokenLabel } from '../lib/token-format';
-import { formatAmount, hiddenTokenCount, visibleTokens, walletDisplayId } from '@bcpros/abcpay-wallet-core';
+import {
+  abbreviateTokenId,
+  formatAmount,
+  hiddenTokenCount,
+  isTokenVisible,
+  visibleTokens,
+  walletDisplayId
+} from '@bcpros/abcpay-wallet-core';
 import { accountDisplayTitle, accountNetworkLabel, labelForAccount } from '../context/WalletContext';
 
 export function WalletDetailPage() {
@@ -26,6 +33,7 @@ export function WalletDetailPage() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
+  const [showHiddenTokens, setShowHiddenTokens] = useState(false);
 
   const auth = id ? authFor(id) : undefined;
   const creds = id ? credentialsFor(id) : undefined;
@@ -64,6 +72,10 @@ export function WalletDetailPage() {
   const copayerId = auth?.copayerId;
 
   useEffect(() => {
+    setShowHiddenTokens(false);
+  }, [id]);
+
+  useEffect(() => {
     if (!id || !copayerId) return;
     void load();
     // Chronik → API SSE drives updates; no interval polling while live.
@@ -84,6 +96,11 @@ export function WalletDetailPage() {
 
   const config = COIN_CONFIGS[wallet.coin];
   const complete = (remote?.status ?? wallet.status) === 'complete';
+  const shownTokens = visibleTokens(tokens, tokenVisibility);
+  const hiddenCount = hiddenTokenCount(tokens, tokenVisibility);
+  const listedTokens = showHiddenTokens
+    ? [...shownTokens, ...tokens.filter(token => !isTokenVisible(tokenVisibility, token.tokenId))]
+    : shownTokens;
 
   return (
     <div className="max-w-lg mx-auto pb-8">
@@ -152,43 +169,62 @@ export function WalletDetailPage() {
 
       {wallet.coin === 'xec' && tokens.length > 0 && (
         <div className="mx-4 mb-4">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center justify-between gap-3 mb-1">
             <h3 className="font-medium">Tokens</h3>
-            <span className="text-xs text-[var(--abcpay-muted)]">
-              {visibleTokens(tokens, tokenVisibility).length} shown
-              {hiddenTokenCount(tokens, tokenVisibility) > 0
-                ? ` · ${hiddenTokenCount(tokens, tokenVisibility)} hidden (Settings)`
-                : ''}{' '}
-              · excluded from spendable {config.unitName}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            {visibleTokens(tokens, tokenVisibility).map(token => (
-              <Link
-                key={token.tokenId}
-                to={`/wallet/${wallet.id}/send-token/${token.tokenId}`}
-                className="p-4 bg-[var(--abcpay-surface)] rounded-2xl hover:bg-[var(--abcpay-surface-2)] transition-colors"
+            {hiddenCount > 0 && (
+              <button
+                type="button"
+                aria-pressed={showHiddenTokens}
+                onClick={() => setShowHiddenTokens(open => !open)}
+                className="text-sm text-[var(--abcpay-accent)]"
               >
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full bg-[var(--abcpay-surface-2)] text-[var(--abcpay-muted)]">
-                    {token.protocol ?? 'SLP'}
-                  </span>
-                  {token.isMintBaton && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300">
-                      baton
+                {showHiddenTokens ? 'Hide hidden tokens' : `Show hidden tokens (${hiddenCount})`}
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-[var(--abcpay-muted)] mb-3">
+            {shownTokens.length} shown
+            {hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ''} · excluded from spendable{' '}
+            {config.unitName}
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            {listedTokens.map(token => {
+              const hidden = !isTokenVisible(tokenVisibility, token.tokenId);
+              return (
+                <Link
+                  key={token.tokenId}
+                  to={`/wallet/${wallet.id}/send-token/${token.tokenId}`}
+                  className="p-4 bg-[var(--abcpay-surface)] rounded-2xl hover:bg-[var(--abcpay-surface-2)] transition-colors"
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full bg-[var(--abcpay-surface-2)] text-[var(--abcpay-muted)]">
+                      {token.protocol ?? 'SLP'}
                     </span>
+                    {token.isMintBaton && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300">
+                        baton
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <TokenIcon tokenId={token.tokenId} size={64} className="w-8 h-8" />
+                    <p className="font-medium truncate">{tokenLabel(token)}</p>
+                  </div>
+                  {token.name && token.name !== tokenLabel(token) && (
+                    <p className="text-xs text-[var(--abcpay-muted)] truncate">{token.name}</p>
                   )}
-                </div>
-                <div className="flex items-center gap-2 min-w-0">
-                  <TokenIcon tokenId={token.tokenId} size={64} className="w-8 h-8" />
-                  <p className="font-medium truncate">{tokenLabel(token)}</p>
-                </div>
-                {token.name && token.name !== tokenLabel(token) && (
-                  <p className="text-xs text-[var(--abcpay-muted)] truncate">{token.name}</p>
-                )}
-                <p className="font-mono text-lg mt-2">{formatTokenAtoms(token.atoms, token.decimals)}</p>
-              </Link>
-            ))}
+                  {hidden && (
+                    <p
+                      className="text-xs text-[var(--abcpay-muted)] font-mono truncate mt-1"
+                      title={token.tokenId}
+                    >
+                      {abbreviateTokenId(token.tokenId)}
+                    </p>
+                  )}
+                  <p className="font-mono text-lg mt-2">{formatTokenAtoms(token.atoms, token.decimals)}</p>
+                </Link>
+              );
+            })}
           </div>
         </div>
       )}
