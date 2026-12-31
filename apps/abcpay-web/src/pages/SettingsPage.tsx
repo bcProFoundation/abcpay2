@@ -11,6 +11,7 @@ import { TokenIcon } from '../components/TokenIcon';
 import { SecuritySettingsSection } from '../components/SecuritySettingsSection';
 import { SeedSettingsSection } from '../components/SeedSettingsSection';
 import { RemoveSeedControl } from '../components/RemoveSeedControl';
+import { RenameSeedControl } from '../components/RenameSeedControl';
 import { API_URL } from '../lib/api';
 import { tokenLabel } from '../lib/token-format';
 
@@ -155,6 +156,7 @@ export function SettingsPage() {
                 );
               })}
             </div>
+            <RenameSeedControl wallet={wallet} />
             <RemoveSeedControl wallet={wallet} />
           </div>
         ))}

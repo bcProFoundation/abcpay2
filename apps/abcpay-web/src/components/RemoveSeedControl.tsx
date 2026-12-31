@@ -41,7 +41,7 @@ export function RemoveSeedControl({ wallet }: { wallet: SeedWallet }) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="mt-3 text-sm text-red-400"
+        className="mt-3 block text-sm text-red-400"
       >
         Remove seed
       </button>

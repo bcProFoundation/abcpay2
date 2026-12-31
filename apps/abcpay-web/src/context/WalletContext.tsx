@@ -164,10 +164,11 @@ export function walletDisplayName(
   accounts: readonly Pick<LocalAccount, 'walletName' | 'name' | 'copayerName'>[]
 ): string {
   for (const account of accounts) {
-    const name =
-      meaningfulWalletName(account.walletName) ??
-      meaningfulWalletName(account.name) ??
-      meaningfulWalletName(account.copayerName);
+    const chosen = account.walletName?.trim();
+    if (chosen) return chosen;
+  }
+  for (const account of accounts) {
+    const name = meaningfulWalletName(account.name) ?? meaningfulWalletName(account.copayerName);
     if (name) return name;
   }
   return 'Wallet';
@@ -225,6 +226,8 @@ interface WalletContextValue {
   removeWallet: (id: string) => void;
   /** Remove a Wallet (seed) and every Account under it from this device. */
   removeSeedWallet: (seedId: string) => Promise<void>;
+  /** Rename a Wallet (seed) on this device. The name is shared by every Account under it. */
+  renameSeedWallet: (seedId: string, name: string) => void;
   /** Snapshot used to ignore in-flight work after a seed is removed. */
   captureSeedEpoch: (seedId: string) => number;
   isSeedEpochCurrent: (seedId: string, epoch: number) => boolean;
@@ -603,6 +606,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  const renameSeedWallet = useCallback((seedId: string, name: string) => {
+    const next = name.trim();
+    if (!next) throw new Error('Wallet name is required');
+    setWallets(prev =>
+      prev.map(wallet => (seedKeyForAccount(wallet) === seedId ? { ...wallet, walletName: next } : wallet))
+    );
+  }, []);
+
   const removeSeedWallet = useCallback(async (seedId: string) => {
     seedEpochRef.current.set(seedId, (seedEpochRef.current.get(seedId) ?? 0) + 1);
     const current = walletsRef.current;
@@ -827,6 +838,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         removeAccount: removeWallet,
         removeWallet,
         removeSeedWallet,
+        renameSeedWallet,
         captureSeedEpoch,
         isSeedEpochCurrent,
         refreshBalances,
