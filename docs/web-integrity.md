@@ -25,6 +25,13 @@ curl -fsSL -o SHA256SUMS \
 node scripts/verify-web-dist.mjs --url https://v2.abcpay.cash --sums SHA256SUMS
 ```
 
+The same check can read the release manifest directly:
+
+```bash
+node scripts/verify-web-dist.mjs --url https://v2.abcpay.cash \
+  --sums-url "https://github.com/bcProFoundation/abcpay2/releases/download/web-${sha}/SHA256SUMS"
+```
+
 The checker downloads each published path from the live origin, hashes the bytes, and fails if any file differs. It also fails if `index.html` loads a same-origin script or stylesheet that is absent from the GitHub manifest.
 
 The same comparison runs every hour in GitHub Actions. A failure means the live site does not match the latest `main` build: either production has not been updated yet, or the host is serving different files.

@@ -70,6 +70,7 @@ jobs:
             gh release upload "$tag" SHA256SUMS BUILDINFO.txt abcpay-web-dist.tar.gz --clobber
           else
             gh release create "$tag" SHA256SUMS BUILDINFO.txt abcpay-web-dist.tar.gz \
+              --target "$GITHUB_SHA" \
               --title "Web build ${GITHUB_SHA}" \
               --notes "SHA-256 manifest and dist tarball for commit ${GITHUB_SHA}. Compare these hashes with https://v2.abcpay.cash. Do not trust a checksum file served by the wallet host."
           fi

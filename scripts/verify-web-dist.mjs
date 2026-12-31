@@ -59,6 +59,30 @@ function parseSums(text) {
   return sums;
 }
 
+function isGitHubHost(hostname) {
+  return (
+    hostname === 'github.com' ||
+    hostname.endsWith('.github.com') ||
+    hostname.endsWith('.githubusercontent.com')
+  );
+}
+
+function fileUrl(originUrl, relative) {
+  const encoded = relative
+    .split('/')
+    .map(segment => encodeURIComponent(segment))
+    .join('/');
+  return new URL(encoded, originUrl);
+}
+
+function manifestPathFromHtml(pathname) {
+  return pathname
+    .slice(1)
+    .split('/')
+    .map(segment => decodeURIComponent(segment))
+    .join('/');
+}
+
 async function fetchBytes(url) {
   const response = await fetch(url, {
     redirect: 'error',
@@ -70,21 +94,63 @@ async function fetchBytes(url) {
   return Buffer.from(await response.arrayBuffer());
 }
 
+async function fetchGitHubManifest(url) {
+  let current = new URL(url);
+  if (current.protocol !== 'https:' || !isGitHubHost(current.hostname)) {
+    throw new Error('--sums-url must be an https GitHub URL');
+  }
+
+  for (let hop = 0; hop < 5; hop += 1) {
+    const response = await fetch(current, {
+      redirect: 'manual',
+      headers: { 'cache-control': 'no-cache', pragma: 'no-cache' }
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) throw new Error(`${current} redirected without a Location header`);
+      const next = new URL(location, current);
+      if (next.protocol !== 'https:' || !isGitHubHost(next.hostname)) {
+        throw new Error(`manifest redirect left GitHub: ${next.hostname}`);
+      }
+      current = next;
+      continue;
+    }
+    if (!response.ok) {
+      throw new Error(`${current} returned HTTP ${response.status}`);
+    }
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  throw new Error('manifest download exceeded the redirect limit');
+}
+
 function assetPathsFromHtml(html) {
   const paths = new Set();
   const pattern = /\b(?:src|href)="(\/[^"]+)"/g;
   for (const match of html.matchAll(pattern)) {
     const pathname = match[1].split('?')[0];
     if (pathname.startsWith('//')) continue;
-    paths.add(pathname.slice(1));
+    paths.add(manifestPathFromHtml(pathname));
   }
   return paths;
 }
 
-const sumsText = sumsFile
-  ? await readFile(sumsFile, 'utf8')
-  : (await fetchBytes(sumsUrl)).toString('utf8');
-const expected = parseSums(sumsText);
+let sumsText;
+try {
+  sumsText = sumsFile
+    ? await readFile(sumsFile, 'utf8')
+    : (await fetchGitHubManifest(sumsUrl)).toString('utf8');
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
+let expected;
+try {
+  expected = parseSums(sumsText);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
 
 const failures = [];
 const indexBytes = await fetchBytes(new URL('/', base));
@@ -103,7 +169,7 @@ for (const asset of assetPathsFromHtml(html)) {
 }
 
 for (const [relative, hash] of expected) {
-  const url = new URL(relative, base);
+  const url = fileUrl(base, relative);
   let live;
   try {
     live = sha256(await fetchBytes(url));
