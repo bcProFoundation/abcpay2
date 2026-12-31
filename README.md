@@ -119,6 +119,10 @@ Copy `.env.example` to `.env` and adjust Chronik URLs if needed.
 3. Copayers join via Join Wallet page
 4. Any copayer creates a tx proposal → others sign → broadcast when m signatures reached
 
+## Web integrity
+
+GitHub publishes a SHA-256 manifest of each `main` web build. Compare that manifest with the files served by `https://v2.abcpay.cash` to detect a host that is serving different code from the public source. See [`docs/web-integrity.md`](docs/web-integrity.md).
+
 ## Design docs
 
 The L2 wallet-service roadmap (client verification, PSBT, encrypted envelopes, PayJoin)
