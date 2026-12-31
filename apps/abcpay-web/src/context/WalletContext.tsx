@@ -21,6 +21,12 @@ import { getWalletBalance as getBalanceFromStored } from '../lib/bwc';
 import { api, type AuthContext } from '../lib/api';
 import { syncLotusPaymentCode } from '../lib/payment-code';
 import { prefetchTokenIcons } from '../lib/token-icons';
+import {
+  applyWalletOrder,
+  loadWalletOrder,
+  moveWalletId,
+  saveWalletOrder
+} from '../lib/wallet-order';
 
 /**
  * One Account = one derivation (path + coin) under a Wallet (seed).
@@ -228,6 +234,8 @@ interface WalletContextValue {
   removeSeedWallet: (seedId: string) => Promise<void>;
   /** Rename a Wallet (seed) on this device. The name is shared by every Account under it. */
   renameSeedWallet: (seedId: string, name: string) => void;
+  /** Move a Wallet up or down in the Home and Settings lists. */
+  moveSeedWallet: (seedId: string, direction: 'up' | 'down') => void;
   /** Snapshot used to ignore in-flight work after a seed is removed. */
   captureSeedEpoch: (seedId: string) => number;
   isSeedEpochCurrent: (seedId: string, epoch: number) => boolean;
@@ -479,6 +487,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [tokensByAccount, setTokensByAccount] = useState<Record<string, TokenBalance[]>>(
     loadTokensByAccount
   );
+  const [walletOrder, setWalletOrder] = useState<string[]>(loadWalletOrder);
   const walletsRef = useRef(wallets);
   walletsRef.current = wallets;
   const seedEpochRef = useRef(new Map<string, number>());
@@ -583,7 +592,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       }),
     network: wallet.network ?? 'livenet'
   }));
-  const seedWallets = groupIntoSeedWallets(enrichedAccounts);
+  const seedWallets = applyWalletOrder(groupIntoSeedWallets(enrichedAccounts), walletOrder);
 
   const removeWallet = useCallback((id: string) => {
     setWallets(prev => prev.filter(w => w.id !== id));
@@ -613,6 +622,17 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       prev.map(wallet => (seedKeyForAccount(wallet) === seedId ? { ...wallet, walletName: next } : wallet))
     );
   }, []);
+
+  const moveSeedWallet = useCallback(
+    (seedId: string, direction: 'up' | 'down') => {
+      const currentIds = seedWallets.map(wallet => wallet.id);
+      const next = moveWalletId(currentIds, seedId, direction);
+      if (next.join('\0') === currentIds.join('\0')) return;
+      saveWalletOrder(next);
+      setWalletOrder(next);
+    },
+    [seedWallets]
+  );
 
   const removeSeedWallet = useCallback(async (seedId: string) => {
     seedEpochRef.current.set(seedId, (seedEpochRef.current.get(seedId) ?? 0) + 1);
@@ -839,6 +859,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         removeWallet,
         removeSeedWallet,
         renameSeedWallet,
+        moveSeedWallet,
         captureSeedEpoch,
         isSeedEpochCurrent,
         refreshBalances,

@@ -10,6 +10,7 @@ import { useNotifications } from '../context/NotificationContext';
 import { TokenIcon } from '../components/TokenIcon';
 import { SecuritySettingsSection } from '../components/SecuritySettingsSection';
 import { SeedSettingsSection } from '../components/SeedSettingsSection';
+import { WalletOrderSection } from '../components/WalletOrderSection';
 import { RemoveSeedControl } from '../components/RemoveSeedControl';
 import { RenameSeedControl } from '../components/RenameSeedControl';
 import { API_URL } from '../lib/api';
@@ -113,6 +114,8 @@ export function SettingsPage() {
         </Link>
 
         <SecuritySettingsSection />
+
+        <WalletOrderSection />
 
         {seedWallets.map(wallet => (
           <div key={wallet.id} className="p-4 bg-[var(--abcpay-surface)] rounded-xl">
