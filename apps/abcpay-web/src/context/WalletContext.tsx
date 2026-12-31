@@ -25,7 +25,8 @@ import {
   applyWalletOrder,
   loadWalletOrder,
   moveWalletId,
-  saveWalletOrder
+  saveWalletOrder,
+  withoutWalletId
 } from '../lib/wallet-order';
 
 /**
@@ -234,8 +235,8 @@ interface WalletContextValue {
   removeSeedWallet: (seedId: string) => Promise<void>;
   /** Rename a Wallet (seed) on this device. The name is shared by every Account under it. */
   renameSeedWallet: (seedId: string, name: string) => void;
-  /** Move a Wallet up or down in the Home and Settings lists. */
-  moveSeedWallet: (seedId: string, direction: 'up' | 'down') => void;
+  /** Move a Wallet up or down in the Home and Settings lists. Returns false if the order could not be saved. */
+  moveSeedWallet: (seedId: string, direction: 'up' | 'down') => boolean;
   /** Snapshot used to ignore in-flight work after a seed is removed. */
   captureSeedEpoch: (seedId: string) => number;
   isSeedEpochCurrent: (seedId: string, epoch: number) => boolean;
@@ -594,7 +595,22 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }));
   const seedWallets = applyWalletOrder(groupIntoSeedWallets(enrichedAccounts), walletOrder);
 
+  const forgetWalletOrder = useCallback((seedId: string) => {
+    setWalletOrder(prev => {
+      const next = withoutWalletId(prev, seedId);
+      if (next.length === prev.length) return prev;
+      saveWalletOrder(next);
+      return next;
+    });
+  }, []);
+
   const removeWallet = useCallback((id: string) => {
+    const current = walletsRef.current;
+    const removed = current.find(wallet => wallet.id === id);
+    const seedId = removed ? seedKeyForAccount(removed) : undefined;
+    const seedRemains =
+      seedId !== undefined &&
+      current.some(wallet => wallet.id !== id && seedKeyForAccount(wallet) === seedId);
     setWallets(prev => prev.filter(w => w.id !== id));
     setTokensByAccount(prev => {
       if (!(id in prev)) return prev;
@@ -602,11 +618,12 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       delete next[id];
       return next;
     });
+    if (seedId && !seedRemains) forgetWalletOrder(seedId);
     void removeCredentials(id).catch(() => {
       // Account is already gone from the local list; leftover keys stay
       // until the next successful vault write.
     });
-  }, []);
+  }, [forgetWalletOrder]);
 
   const captureSeedEpoch = useCallback((seedId: string) => seedEpochRef.current.get(seedId) ?? 0, []);
 
@@ -627,9 +644,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     (seedId: string, direction: 'up' | 'down') => {
       const currentIds = seedWallets.map(wallet => wallet.id);
       const next = moveWalletId(currentIds, seedId, direction);
-      if (next.join('\0') === currentIds.join('\0')) return;
-      saveWalletOrder(next);
+      if (next.join('\0') === currentIds.join('\0')) return true;
+      const saved = saveWalletOrder(next);
       setWalletOrder(next);
+      return saved;
     },
     [seedWallets]
   );
@@ -651,6 +669,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     } finally {
       if (removed.length > 0) {
         const removedSet = new Set(removed);
+        const seedRemains = current.some(
+          wallet => seedKeyForAccount(wallet) === seedId && !removedSet.has(wallet.id)
+        );
+        if (!seedRemains) forgetWalletOrder(seedId);
         setWallets(prev => prev.filter(wallet => !removedSet.has(wallet.id)));
         setTokensByAccount(prev => {
           let changed = false;
@@ -665,7 +687,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         });
       }
     }
-  }, []);
+  }, [forgetWalletOrder]);
 
   const getWalletCredentials = useCallback((walletId: string) => getCredentials(walletId), []);
 

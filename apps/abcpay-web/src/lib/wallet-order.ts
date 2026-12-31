@@ -55,6 +55,16 @@ export function loadWalletOrder(): string[] {
   }
 }
 
-export function saveWalletOrder(order: readonly string[]): void {
-  localStorage.setItem(WALLET_ORDER_KEY, JSON.stringify(order));
+/** Returns false when the browser refuses the write, for example at storage quota. */
+export function saveWalletOrder(order: readonly string[]): boolean {
+  try {
+    localStorage.setItem(WALLET_ORDER_KEY, JSON.stringify(order));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function withoutWalletId(order: readonly string[], walletId: string): string[] {
+  return order.filter(id => id !== walletId);
 }
