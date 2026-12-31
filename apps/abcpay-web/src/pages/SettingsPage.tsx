@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { isTokenVisible, walletDisplayId } from '@bcpros/abcpay-wallet-core';
 import {
@@ -22,10 +23,12 @@ export function SettingsPage() {
     setActiveAccount,
     credentialsFor,
     removeAccount,
+    moveSeedWallet,
     tokenVisibility,
     setTokenVisible,
     knownTokens
   } = useWallets();
+  const [orderSaveFailed, setOrderSaveFailed] = useState(false);
   const {
     permission,
     notificationsEnabled,
@@ -114,9 +117,39 @@ export function SettingsPage() {
 
         <SecuritySettingsSection />
 
-        {seedWallets.map(wallet => (
+        {orderSaveFailed && seedWallets.length >= 2 && (
+          <p className="text-xs text-red-400 px-1">
+            The new order is shown, but this device could not save it.
+          </p>
+        )}
+
+        {seedWallets.map((wallet, index) => (
           <div key={wallet.id} className="p-4 bg-[var(--abcpay-surface)] rounded-xl">
-            <p className="font-medium mb-1">{wallet.name}</p>
+            <div className="flex items-start justify-between gap-3 mb-1">
+              <p className="font-medium min-w-0 truncate">{wallet.name}</p>
+              {seedWallets.length >= 2 && (
+                <span className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() => setOrderSaveFailed(!moveSeedWallet(wallet.id, 'up'))}
+                    aria-label={`Move ${wallet.name} up`}
+                    className="text-xs px-3 py-1 rounded-full border border-white/10 text-[var(--abcpay-accent)] disabled:opacity-40"
+                  >
+                    Up
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index === seedWallets.length - 1}
+                    onClick={() => setOrderSaveFailed(!moveSeedWallet(wallet.id, 'down'))}
+                    aria-label={`Move ${wallet.name} down`}
+                    className="text-xs px-3 py-1 rounded-full border border-white/10 text-[var(--abcpay-accent)] disabled:opacity-40"
+                  >
+                    Down
+                  </button>
+                </span>
+              )}
+            </div>
             <p className="text-xs text-[var(--abcpay-muted)] font-mono mb-1">
               {walletDisplayId(wallet.id)}
             </p>
