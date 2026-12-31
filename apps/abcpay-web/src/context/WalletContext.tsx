@@ -225,6 +225,9 @@ interface WalletContextValue {
   removeWallet: (id: string) => void;
   /** Remove a Wallet (seed) and every Account under it from this device. */
   removeSeedWallet: (seedId: string) => Promise<void>;
+  /** Snapshot used to ignore in-flight work after a seed is removed. */
+  captureSeedEpoch: (seedId: string) => number;
+  isSeedEpochCurrent: (seedId: string, epoch: number) => boolean;
   refreshBalances: () => Promise<void>;
   showBalance: boolean;
   setShowBalance: (show: boolean) => void;
@@ -425,6 +428,10 @@ function parseStoredCredentials(walletId: string, wallets: LocalWallet[]): Store
   }
 }
 
+function seedKeyForAccount(wallet: LocalAccount): string {
+  return wallet.seedId ?? wallet.accountId ?? storedSeedId(wallet.id) ?? wallet.id;
+}
+
 function storedSeedId(walletId: string): string | undefined {
   const raw = getCredentials(walletId);
   if (!raw) return undefined;
@@ -471,6 +478,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   );
   const walletsRef = useRef(wallets);
   walletsRef.current = wallets;
+  const seedEpochRef = useRef(new Map<string, number>());
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
 
@@ -588,27 +596,44 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const captureSeedEpoch = useCallback((seedId: string) => seedEpochRef.current.get(seedId) ?? 0, []);
+
+  const isSeedEpochCurrent = useCallback(
+    (seedId: string, epoch: number) => (seedEpochRef.current.get(seedId) ?? 0) === epoch,
+    []
+  );
+
   const removeSeedWallet = useCallback(async (seedId: string) => {
+    seedEpochRef.current.set(seedId, (seedEpochRef.current.get(seedId) ?? 0) + 1);
     const current = walletsRef.current;
     const ids = current
-      .filter(wallet => {
-        const id = wallet.seedId ?? wallet.accountId ?? storedSeedId(wallet.id);
-        return id === seedId;
-      })
+      .filter(wallet => seedKeyForAccount(wallet) === seedId)
       .map(wallet => wallet.id);
     if (ids.length === 0) return;
 
-    for (const id of ids) {
-      await removeCredentials(id);
+    const removed: string[] = [];
+    try {
+      for (const id of ids) {
+        await removeCredentials(id);
+        removed.push(id);
+      }
+    } finally {
+      if (removed.length > 0) {
+        const removedSet = new Set(removed);
+        setWallets(prev => prev.filter(wallet => !removedSet.has(wallet.id)));
+        setTokensByAccount(prev => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of removed) {
+            if (id in next) {
+              delete next[id];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
     }
-
-    const idSet = new Set(ids);
-    setWallets(prev => prev.filter(wallet => !idSet.has(wallet.id)));
-    setTokensByAccount(prev => {
-      const next = { ...prev };
-      for (const id of ids) delete next[id];
-      return next;
-    });
   }, []);
 
   const getWalletCredentials = useCallback((walletId: string) => getCredentials(walletId), []);
@@ -678,7 +703,12 @@ export function WalletProvider({ children }: { children: ReactNode }) {
             const tokens = remoteBalance.tokens ?? [];
             // Apply token data as soon as this Account resolves — do not
             // wait for slower Accounts (e.g. multisig with many addresses).
-            setTokensByAccount(prev => ({ ...prev, [wallet.id]: tokens }));
+            // Skip Accounts removed while this request was in flight.
+            setTokensByAccount(prev =>
+              walletsRef.current.some(account => account.id === wallet.id)
+                ? { ...prev, [wallet.id]: tokens }
+                : prev
+            );
             for (const token of tokens) {
               if (!discovered.has(token.tokenId)) discovered.set(token.tokenId, token);
             }
@@ -797,6 +827,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         removeAccount: removeWallet,
         removeWallet,
         removeSeedWallet,
+        captureSeedEpoch,
+        isSeedEpochCurrent,
         refreshBalances,
         showBalance,
         setShowBalance,
