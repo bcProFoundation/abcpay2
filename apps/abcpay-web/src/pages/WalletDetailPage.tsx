@@ -55,6 +55,8 @@ export function WalletDetailPage() {
   async function load() {
     if (!auth) return;
     const seq = ++loadSeqRef.current;
+    setAccountSync(current => (current === 'synced' ? 'synced' : 'pending'));
+    setError('');
     try {
       const [w, p, balance] = await Promise.all([
         api.getWallet(auth),
@@ -83,6 +85,8 @@ export function WalletDetailPage() {
   }
 
   const copayerId = auth?.copayerId;
+  const hasConnectedRef = useRef(false);
+  const seenDisconnectRef = useRef(false);
 
   useEffect(() => {
     setShowHiddenTokens(false);
@@ -104,6 +108,28 @@ export function WalletDetailPage() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, copayerId]);
+
+  useEffect(() => {
+    hasConnectedRef.current = false;
+    seenDisconnectRef.current = false;
+  }, [id, copayerId]);
+
+  useEffect(() => {
+    if (!copayerId) return;
+    if (connectionState !== 'connected') {
+      if (hasConnectedRef.current) seenDisconnectRef.current = true;
+      return;
+    }
+    if (!hasConnectedRef.current) {
+      hasConnectedRef.current = true;
+      return;
+    }
+    if (!seenDisconnectRef.current) return;
+    seenDisconnectRef.current = false;
+    setAccountSync('pending');
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionState, copayerId]);
 
   if (!wallet) {
     return (
@@ -253,7 +279,9 @@ export function WalletDetailPage() {
               syncLabel === 'Live'
                 ? 'Account synced and live updates connected'
                 : syncLabel === 'Syncing'
-                  ? 'Syncing account balances'
+                  ? connectionState === 'connecting' && accountSync === 'synced'
+                    ? 'Connecting live updates'
+                    : 'Syncing account balances'
                   : 'Account is offline — pull down to reload'
             }
           >
@@ -384,8 +412,8 @@ function accountSyncLabel(
   connection: NotificationConnectionState
 ): 'Live' | 'Syncing' | 'Offline' {
   if (sync === 'synced' && connection === 'connected') return 'Live';
-  if (sync === 'pending' && connection !== 'offline') return 'Syncing';
-  return 'Offline';
+  if (connection === 'offline' || sync === 'failed') return 'Offline';
+  return 'Syncing';
 }
 
 function ActionButton({
