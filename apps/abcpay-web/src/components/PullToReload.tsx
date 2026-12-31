@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { useWallets } from '../context/WalletContext';
 
 const SOFT_THRESHOLD_PX = 64;
@@ -223,7 +224,7 @@ export function PullToReload() {
     phase === 'checking' || phase === 'refreshing' || phase === 'reloading';
   const progress = Math.min(1, pullPx / HARD_THRESHOLD_PX);
 
-  return (
+  const indicator = (
     <div
       className={`ptr-indicator${active ? ' is-visible' : ''}${softArmed ? ' is-armed' : ''}${
         hardArmed ? ' is-force' : ''
@@ -249,4 +250,8 @@ export function PullToReload() {
       </div>
     </div>
   );
+
+  /* Body portal: iOS treats position:fixed inside the app shell as in-flow when a
+     descendant uses backdrop-filter (same fix as the tab bar). */
+  return createPortal(indicator, document.body);
 }

@@ -50,12 +50,15 @@ body {
   z-index: 60;
   transform: translate3d(-50%, calc(-120% + var(--ptr-pull, 0px)), 0);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.15s ease;
+  transition: opacity 0.15s ease, visibility 0s linear 0.15s;
 }
 
 .ptr-indicator.is-visible {
   opacity: 1;
+  visibility: visible;
+  transition: opacity 0.15s ease, visibility 0s;
 }
 
 .ptr-indicator-inner {
@@ -228,7 +231,8 @@ body {
   }
 }
 
-/* iOS WebKit: backdrop-filter on a position:fixed tree paints in document flow. */
+/* iOS WebKit: backdrop-filter on a position:fixed tree paints in document flow
+   and softens the page header underneath the pull-to-reload pill. */
 @supports (-webkit-touch-callout: none) {
   .glass-nav-shell::before {
     -webkit-backdrop-filter: none;
@@ -237,5 +241,10 @@ body {
   .glass-nav-shell {
     --glass-fill: color-mix(in srgb, #1a1a1a 88%, transparent);
     --glass-blob: color-mix(in srgb, var(--abcpay-accent) 38%, transparent);
+  }
+  .ptr-indicator-inner {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: color-mix(in srgb, #1a1a1a 92%, transparent);
   }
 }
