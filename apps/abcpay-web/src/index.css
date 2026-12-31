@@ -32,10 +32,25 @@ body {
 
 #root {
   min-height: 100vh;
-  /* In a standalone PWA the status bar overlays the web view
-     (apple-mobile-web-app-status-bar-style: black-translucent), so the
+  /* Existing Home Screen installs can still draw under the status bar, so the
      first header must clear it instead of sitting under the clock. */
   padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* iOS 26/27 Home Screen apps frost the top of the page unless a fixed,
+   full-width element covers the status-bar edge. The strip declares an opaque
+   colour for that edge and paints nothing, so it does not cover the header. */
+.ios-top-edge {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 80;
+  height: 12px;
+  background-color: #000000;
+  -webkit-background-clip: text;
+  background-clip: text;
+  pointer-events: none;
 }
 
 .safe-area-bottom {
@@ -45,7 +60,7 @@ body {
 /* Pull-to-reload (iOS standalone PWA has no native Safari PTR). */
 .ptr-indicator {
   position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + 0.35rem);
+  top: max(12px, calc(env(safe-area-inset-top, 0px) + 0.35rem));
   left: 50%;
   z-index: 60;
   transform: translate3d(-50%, calc(-120% + var(--ptr-pull, 0px)), 0);
