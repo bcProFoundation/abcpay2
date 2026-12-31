@@ -5,6 +5,7 @@ import type { TokenBalance, TxProposal, WalletResponse } from '@bcpros/abcpay-mo
 import { CoinBadge, MultisigBadge } from '../components/ui';
 import { useWallets } from '../context/WalletContext';
 import { useNotifications } from '../context/NotificationContext';
+import type { NotificationConnectionState } from '../lib/events';
 import { api } from '../lib/api';
 import { intentFromProposal, mergeJoinRecordUntilComplete } from '../lib/proposal-verify';
 import { broadcastProposal, signAndMaybeBroadcast } from '../lib/tx';
@@ -22,28 +23,40 @@ import { accountDisplayTitle, accountNetworkLabel, labelForAccount } from '../co
 
 export function WalletDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { accounts, showBalance, authFor, credentialsFor, refreshBalances, tokenVisibility } =
-    useWallets();
+  const {
+    accounts,
+    showBalance,
+    authFor,
+    credentialsFor,
+    refreshBalances,
+    tokenVisibility,
+    tokensByAccount
+  } = useWallets();
   const { stateFor, subscribe } = useNotifications();
   const wallet = accounts.find(w => w.id === id);
   const [remote, setRemote] = useState<WalletResponse | null>(null);
   const [proposals, setProposals] = useState<TxProposal[]>([]);
-  const [tokens, setTokens] = useState<TokenBalance[]>([]);
+  const [tokens, setTokens] = useState<TokenBalance[]>(() => (id ? tokensByAccount[id] ?? [] : []));
   const [spendable, setSpendable] = useState<number | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [showHiddenTokens, setShowHiddenTokens] = useState(false);
+  const [accountSync, setAccountSync] = useState<'pending' | 'synced' | 'failed'>('pending');
 
   const auth = id ? authFor(id) : undefined;
   const creds = id ? credentialsFor(id) : undefined;
   const connectionState = id ? stateFor(id) : 'offline';
 
   const loadSeqRef = useRef(0);
+  const tokensByAccountRef = useRef(tokensByAccount);
+  tokensByAccountRef.current = tokensByAccount;
 
   async function load() {
     if (!auth) return;
     const seq = ++loadSeqRef.current;
+    setAccountSync(current => (current === 'synced' ? 'synced' : 'pending'));
+    setError('');
     try {
       const [w, p, balance] = await Promise.all([
         api.getWallet(auth),
@@ -61,18 +74,28 @@ export function WalletDetailPage() {
       setTokens(balance.tokens ?? []);
       // Detail page fetches balance directly — do not rely on stale context balance (0 after restore).
       setSpendable(balance.totalAmount);
+      setAccountSync('synced');
       setError('');
       void refreshBalances();
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
+      setAccountSync(current => (current === 'synced' ? 'synced' : 'failed'));
       setError((err as Error).message);
     }
   }
 
   const copayerId = auth?.copayerId;
+  const hasConnectedRef = useRef(false);
+  const seenDisconnectRef = useRef(false);
 
   useEffect(() => {
     setShowHiddenTokens(false);
+    setTokens(id ? tokensByAccountRef.current[id] ?? [] : []);
+    setSpendable(null);
+    setRemote(null);
+    setProposals([]);
+    setAccountSync('pending');
+    setError('');
   }, [id]);
 
   useEffect(() => {
@@ -86,6 +109,28 @@ export function WalletDetailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, copayerId]);
 
+  useEffect(() => {
+    hasConnectedRef.current = false;
+    seenDisconnectRef.current = false;
+  }, [id, copayerId]);
+
+  useEffect(() => {
+    if (!copayerId) return;
+    if (connectionState !== 'connected') {
+      if (hasConnectedRef.current) seenDisconnectRef.current = true;
+      return;
+    }
+    if (!hasConnectedRef.current) {
+      hasConnectedRef.current = true;
+      return;
+    }
+    if (!seenDisconnectRef.current) return;
+    seenDisconnectRef.current = false;
+    setAccountSync('pending');
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionState, copayerId]);
+
   if (!wallet) {
     return (
       <div className="max-w-lg mx-auto px-4 py-20 text-center">
@@ -96,6 +141,7 @@ export function WalletDetailPage() {
 
   const config = COIN_CONFIGS[wallet.coin];
   const complete = (remote?.status ?? wallet.status) === 'complete';
+  const syncLabel = accountSyncLabel(accountSync, connectionState);
   const shownTokens = visibleTokens(tokens, tokenVisibility);
   const hiddenCount = hiddenTokenCount(tokens, tokenVisibility);
   const listedTokens = showHiddenTokens
@@ -230,30 +276,27 @@ export function WalletDetailPage() {
           <span
             className="flex items-center gap-1.5 text-xs text-[var(--abcpay-muted)]"
             title={
-              connectionState === 'connected'
-                ? 'Live updates connected (Chronik)'
-                : connectionState === 'connecting'
-                  ? 'Connecting to live updates…'
-                  : 'Live updates disconnected — will retry; pull down to reload'
+              syncLabel === 'Live'
+                ? 'Account synced and live updates connected'
+                : syncLabel === 'Syncing'
+                  ? connectionState === 'connecting' && accountSync === 'synced'
+                    ? 'Connecting live updates'
+                    : 'Syncing account balances'
+                  : 'Account is offline — pull down to reload'
             }
           >
             <span
               className={`inline-block w-2 h-2 rounded-full ${
-                connectionState === 'connected'
+                syncLabel === 'Live'
                   ? 'bg-green-400'
-                  : connectionState === 'connecting'
+                  : syncLabel === 'Syncing'
                     ? 'bg-yellow-400'
                     : 'bg-red-400/70'
               }`}
             />
-            {connectionState === 'connected'
-              ? 'Live'
-              : connectionState === 'connecting'
-                ? 'Connecting…'
-                : 'Offline'}
+            {syncLabel}
           </span>
         </div>
-        <p className="text-sm capitalize text-[var(--abcpay-muted)] mt-2">{remote?.status ?? wallet.status}</p>
       </div>
 
       {proposals.length > 0 && creds && auth && (
@@ -362,6 +405,15 @@ export function WalletDetailPage() {
       {error && <p className="mx-4 mt-4 text-red-400 text-sm">{error}</p>}
     </div>
   );
+}
+
+function accountSyncLabel(
+  sync: 'pending' | 'synced' | 'failed',
+  connection: NotificationConnectionState
+): 'Live' | 'Syncing' | 'Offline' {
+  if (sync === 'synced' && connection === 'connected') return 'Live';
+  if (connection === 'offline' || sync === 'failed') return 'Offline';
+  return 'Syncing';
 }
 
 function ActionButton({
