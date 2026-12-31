@@ -290,17 +290,22 @@ function VersionSettingsItem() {
 
   useEffect(() => {
     let cancelled = false;
+    let generation = 0;
 
     let timeout = 0;
     const refresh = () => {
+      const current = ++generation;
       setStatus('checking');
       window.clearTimeout(timeout);
       timeout = window.setTimeout(() => {
-        if (!cancelled) setStatus(current => (current === 'checking' ? 'unavailable' : current));
+        if (!cancelled && current === generation) {
+          setStatus(statusNow => (statusNow === 'checking' ? 'unavailable' : statusNow));
+        }
       }, 4000);
       void checkWebBuild().then(next => {
+        if (cancelled || current !== generation) return;
         window.clearTimeout(timeout);
-        if (!cancelled) setStatus(next);
+        setStatus(next);
       });
     };
 

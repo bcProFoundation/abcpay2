@@ -60,13 +60,6 @@ body {
   #root { /* pragma: allowlist secret */
     padding-top: max(12px, env(safe-area-inset-top, 0px));
   }
-
-  header {
-    position: sticky;
-    top: max(12px, env(safe-area-inset-top, 0px));
-    z-index: 30;
-    background-color: #000000;
-  }
 }
 
 .safe-area-bottom {

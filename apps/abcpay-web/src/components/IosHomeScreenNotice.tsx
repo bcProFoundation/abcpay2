@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react';
 
-function isStandaloneDisplay(): boolean {
-  return (
-    window.matchMedia?.('(display-mode: standalone)').matches ||
-    Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone)
-  );
+function isIosHomeScreen(): boolean {
+  // navigator.standalone is set only by an iOS Home Screen install.
+  return Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
 }
 
 function topSafeAreaPx(): number {
@@ -26,7 +24,7 @@ export function IosHomeScreenNotice() {
   const [legacyInstall, setLegacyInstall] = useState(false);
 
   useEffect(() => {
-    if (!isStandaloneDisplay()) return;
+    if (!isIosHomeScreen()) return;
     setLegacyInstall(topSafeAreaPx() >= 20);
   }, []);
 
