@@ -10,6 +10,7 @@ import { useNotifications } from '../context/NotificationContext';
 import { TokenIcon } from '../components/TokenIcon';
 import { SecuritySettingsSection } from '../components/SecuritySettingsSection';
 import { SeedSettingsSection } from '../components/SeedSettingsSection';
+import { RemoveSeedControl } from '../components/RemoveSeedControl';
 import { API_URL } from '../lib/api';
 import { tokenLabel } from '../lib/token-format';
 
@@ -154,6 +155,7 @@ export function SettingsPage() {
                 );
               })}
             </div>
+            <RemoveSeedControl wallet={wallet} />
           </div>
         ))}
 

@@ -16,7 +16,7 @@ import {
   withTokenVisibility,
   type TokenVisibilitySettings
 } from '@bcpros/abcpay-wallet-core';
-import { getCredentials, saveCredentials } from '../lib/credentials-store';
+import { getCredentials, removeCredentials, saveCredentials } from '../lib/credentials-store';
 import { getWalletBalance as getBalanceFromStored } from '../lib/bwc';
 import { api, type AuthContext } from '../lib/api';
 import { syncLotusPaymentCode } from '../lib/payment-code';
@@ -223,6 +223,8 @@ interface WalletContextValue {
   removeAccount: (id: string) => void;
   /** @deprecated Use removeAccount */
   removeWallet: (id: string) => void;
+  /** Remove a Wallet (seed) and every Account under it from this device. */
+  removeSeedWallet: (seedId: string) => Promise<void>;
   refreshBalances: () => Promise<void>;
   showBalance: boolean;
   setShowBalance: (show: boolean) => void;
@@ -574,6 +576,39 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   const removeWallet = useCallback((id: string) => {
     setWallets(prev => prev.filter(w => w.id !== id));
+    setTokensByAccount(prev => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    void removeCredentials(id).catch(() => {
+      // Account is already gone from the local list; leftover keys stay
+      // until the next successful vault write.
+    });
+  }, []);
+
+  const removeSeedWallet = useCallback(async (seedId: string) => {
+    const current = walletsRef.current;
+    const ids = current
+      .filter(wallet => {
+        const id = wallet.seedId ?? wallet.accountId ?? storedSeedId(wallet.id);
+        return id === seedId;
+      })
+      .map(wallet => wallet.id);
+    if (ids.length === 0) return;
+
+    for (const id of ids) {
+      await removeCredentials(id);
+    }
+
+    const idSet = new Set(ids);
+    setWallets(prev => prev.filter(wallet => !idSet.has(wallet.id)));
+    setTokensByAccount(prev => {
+      const next = { ...prev };
+      for (const id of ids) delete next[id];
+      return next;
+    });
   }, []);
 
   const getWalletCredentials = useCallback((walletId: string) => getCredentials(walletId), []);
@@ -761,6 +796,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         addWallets,
         removeAccount: removeWallet,
         removeWallet,
+        removeSeedWallet,
         refreshBalances,
         showBalance,
         setShowBalance,
