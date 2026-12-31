@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { isTokenVisible, walletDisplayId } from '@bcpros/abcpay-wallet-core';
 import {
@@ -15,6 +15,14 @@ import { RemoveSeedControl } from '../components/RemoveSeedControl';
 import { RenameSeedControl } from '../components/RenameSeedControl';
 import { API_URL } from '../lib/api';
 import { tokenLabel } from '../lib/token-format';
+import { IosHomeScreenNotice } from '../components/IosHomeScreenNotice';
+import {
+  applyWebUpdate,
+  checkWebBuild,
+  currentBundleName,
+  runningCommit,
+  type WebBuildStatus
+} from '../lib/webBuild';
 
 export function SettingsPage() {
   const {
@@ -55,11 +63,12 @@ export function SettingsPage() {
       <header className="px-4 py-4 border-b border-white/10">
         <h1 className="text-lg font-medium text-center">Settings</h1>
       </header>
+      <IosHomeScreenNotice />
 
       <div className="px-4 py-6 space-y-2">
         <SettingsItem label="Account server" value={API_URL} />
         <SettingsItem label="Supported coins" value="XEC, DOGE, XPI" />
-        <SettingsItem label="Version" value="0.2.0" />
+        <VersionSettingsItem />
 
         <div className="p-4 bg-[var(--abcpay-surface)] rounded-xl">
           <div className="flex items-center justify-between gap-3">
@@ -269,6 +278,80 @@ export function SettingsPage() {
             </div>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function VersionSettingsItem() {
+  const commit = runningCommit();
+  const [status, setStatus] = useState<WebBuildStatus | 'checking'>('checking');
+  const [updating, setUpdating] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let generation = 0;
+
+    let timeout = 0;
+    const refresh = () => {
+      const current = ++generation;
+      setStatus('checking');
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(() => {
+        if (!cancelled && current === generation) {
+          setStatus(statusNow => (statusNow === 'checking' ? 'unavailable' : statusNow));
+        }
+      }, 4000);
+      void checkWebBuild().then(next => {
+        if (cancelled || current !== generation) return;
+        window.clearTimeout(timeout);
+        setStatus(next);
+      });
+    };
+
+    refresh();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  const statusLabel =
+    status === 'checking'
+      ? 'Checking…'
+      : status === 'current'
+        ? 'Up to date'
+        : status === 'stale'
+          ? 'Update available'
+          : currentBundleName()
+            ? 'Could not check'
+            : 'Development build';
+
+  return (
+    <div className="p-4 bg-[var(--abcpay-surface)] rounded-xl space-y-2">
+      <div className="flex justify-between items-start gap-4">
+        <span className="text-[var(--abcpay-muted)]">Version</span>
+        <span className="text-sm font-mono text-right break-all">{commit || 'unknown'}</span>
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm text-[var(--abcpay-muted)]">{statusLabel}</span>
+        {status === 'stale' && (
+          <button
+            type="button"
+            onClick={() => {
+              setUpdating(true);
+              applyWebUpdate();
+            }}
+            className="text-xs px-3 py-1.5 rounded-full border border-white/10 text-[var(--abcpay-accent)] shrink-0"
+          >
+            {updating ? 'Updating…' : 'Update'}
+          </button>
+        )}
       </div>
     </div>
   );

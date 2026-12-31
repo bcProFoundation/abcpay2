@@ -8,3 +8,6 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+/** Git commit embedded by the web build. Empty when the build had no commit. */
+declare const __ABCPAY_COMMIT__: string;

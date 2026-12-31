@@ -5,6 +5,7 @@ import { TokenIcon } from '../components/TokenIcon';
 import { formatFixed, hiddenTokenCount, visibleTokens, walletDisplayId } from '@bcpros/abcpay-wallet-core';
 import { useWallets, accountNetworkLabel } from '../context/WalletContext';
 import { formatTokenAtoms, tokenLabel } from '../lib/token-format';
+import { IosHomeScreenNotice } from '../components/IosHomeScreenNotice';
 
 export function HomePage() {
   const {
@@ -24,6 +25,7 @@ export function HomePage() {
         <header className="flex items-center px-4 py-4 border-b border-white/10">
           <AbcPayLogo />
         </header>
+        <IosHomeScreenNotice />
         <div className="px-4 py-12 text-center bg-[var(--abcpay-surface)] rounded-2xl m-4">
           <p className="text-[var(--abcpay-muted)] mb-4">No Wallet on this device yet</p>
           <div className="flex flex-col gap-3 items-center">
@@ -47,6 +49,7 @@ export function HomePage() {
       <header className="flex items-center px-4 py-4 border-b border-white/10">
         <AbcPayLogo />
       </header>
+      <IosHomeScreenNotice />
 
       <div className="px-4 pt-2 pb-6">
         <div className="text-center mb-6">
