@@ -188,43 +188,38 @@ export function WalletDetailPage() {
             {config.unitName}
           </p>
           <div className="grid grid-cols-2 gap-3">
-            {listedTokens.map(token => {
-              const hidden = !isTokenVisible(tokenVisibility, token.tokenId);
-              return (
-                <Link
-                  key={token.tokenId}
-                  to={`/wallet/${wallet.id}/send-token/${token.tokenId}`}
-                  className="p-4 bg-[var(--abcpay-surface)] rounded-2xl hover:bg-[var(--abcpay-surface-2)] transition-colors"
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full bg-[var(--abcpay-surface-2)] text-[var(--abcpay-muted)]">
-                      {token.protocol ?? 'SLP'}
+            {listedTokens.map(token => (
+              <Link
+                key={token.tokenId}
+                to={`/wallet/${wallet.id}/send-token/${token.tokenId}`}
+                className="p-4 bg-[var(--abcpay-surface)] rounded-2xl hover:bg-[var(--abcpay-surface-2)] transition-colors"
+              >
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full bg-[var(--abcpay-surface-2)] text-[var(--abcpay-muted)]">
+                    {token.protocol ?? 'SLP'}
+                  </span>
+                  {token.isMintBaton && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300">
+                      baton
                     </span>
-                    {token.isMintBaton && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300">
-                        baton
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 min-w-0">
-                    <TokenIcon tokenId={token.tokenId} size={64} className="w-8 h-8" />
-                    <p className="font-medium truncate">{tokenLabel(token)}</p>
-                  </div>
-                  {token.name && token.name !== tokenLabel(token) && (
-                    <p className="text-xs text-[var(--abcpay-muted)] truncate">{token.name}</p>
                   )}
-                  {hidden && (
-                    <p
-                      className="text-xs text-[var(--abcpay-muted)] font-mono truncate mt-1"
-                      title={token.tokenId}
-                    >
-                      {abbreviateTokenId(token.tokenId)}
-                    </p>
-                  )}
-                  <p className="font-mono text-lg mt-2">{formatTokenAtoms(token.atoms, token.decimals)}</p>
-                </Link>
-              );
-            })}
+                </div>
+                <div className="flex items-center gap-2 min-w-0">
+                  <TokenIcon tokenId={token.tokenId} size={64} className="w-8 h-8" />
+                  <p className="font-medium truncate">{tokenLabel(token)}</p>
+                </div>
+                {token.name && token.name !== tokenLabel(token) && (
+                  <p className="text-xs text-[var(--abcpay-muted)] truncate">{token.name}</p>
+                )}
+                <p
+                  className="text-xs text-[var(--abcpay-muted)] font-mono truncate mt-1"
+                  title={token.tokenId}
+                >
+                  {abbreviateTokenId(token.tokenId)}
+                </p>
+                <p className="font-mono text-lg mt-2">{formatTokenAtoms(token.atoms, token.decimals)}</p>
+              </Link>
+            ))}
           </div>
         </div>
       )}
