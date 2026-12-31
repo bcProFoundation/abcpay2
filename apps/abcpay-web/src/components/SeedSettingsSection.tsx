@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { COIN_CONFIGS, mnemonicCoins, type SupportedCoin } from '@bcpros/abcpay-models';
 import { CoinIcon } from './ui';
 import { useWallets, type SeedWallet } from '../context/WalletContext';
+import { removeCredentials } from '../lib/credentials-store';
 import {
   enableCoinForSeed,
   importLotusRecoveryWallet,
@@ -32,7 +33,8 @@ function isLotusRecoveryWallet(
 }
 
 export function SeedSettingsSection() {
-  const { seedWallets, credentialsFor, addAccounts } = useWallets();
+  const { seedWallets, credentialsFor, addAccounts, captureSeedEpoch, isSeedEpochCurrent } =
+    useWallets();
   const [phrase, setPhrase] = useState('');
   const [walletName, setWalletName] = useState('');
   const [importBusy, setImportBusy] = useState(false);
@@ -82,6 +84,7 @@ export function SeedSettingsSection() {
       return;
     }
     const key = `${wallet.id}:${coin}`;
+    const epoch = captureSeedEpoch(wallet.id);
     setCoinBusy(key);
     setCoinError('');
     try {
@@ -91,6 +94,10 @@ export function SeedSettingsSection() {
         walletName: wallet.name,
         copayerName: wallet.accounts[0]?.copayerName || wallet.name
       });
+      if (!isSeedEpochCurrent(wallet.id, epoch)) {
+        await removeCredentials(account.id);
+        return;
+      }
       addAccounts([account]);
     } catch (err) {
       setCoinError((err as Error).message);
