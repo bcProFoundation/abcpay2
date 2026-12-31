@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useWallets } from '../context/WalletContext';
+import {
+  applyWebUpdate,
+  checkWebBuild,
+  requestServiceWorkerUpdate
+} from '../lib/webBuild';
 
 const SOFT_THRESHOLD_PX = 64;
 const HARD_THRESHOLD_PX = 118;
@@ -18,46 +23,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => window.setTimeout(resolve, ms));
 }
 
-function currentBundleName(): string | null {
-  for (const script of document.scripts) {
-    const match = script.src.match(/\/assets\/(index-[A-Za-z0-9_-]+\.js)/);
-    if (match) return match[1];
-  }
-  return null;
-}
-
 /** Fast no-cache HTML peek — true when the deployed JS bundle hash changed. */
 async function hasNewWebBuild(): Promise<boolean> {
-  const current = currentBundleName();
-  if (!current) return false;
-  try {
-    const res = await fetch(`/?_ptr=${Date.now()}`, {
-      cache: 'no-store',
-      headers: { Accept: 'text/html' }
-    });
-    if (!res.ok) return false;
-    const html = await res.text();
-    const match = html.match(/\/assets\/(index-[A-Za-z0-9_-]+\.js)/);
-    if (!match) return false;
-    return match[1] !== current;
-  } catch {
-    return false;
-  }
-}
-
-async function requestServiceWorkerUpdate(): Promise<void> {
-  try {
-    const reg = await navigator.serviceWorker?.getRegistration();
-    await reg?.update();
-  } catch {
-    // ignore
-  }
+  return (await checkWebBuild()) === 'stale';
 }
 
 function forceReload(): void {
   // Kick SW update in the background; don't wait — user asked for a full reload.
-  void requestServiceWorkerUpdate();
-  window.location.reload();
+  applyWebUpdate();
 }
 
 function ptrLabel(phase: PtrPhase, pullPx: number): string {

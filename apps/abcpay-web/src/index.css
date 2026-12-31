@@ -37,20 +37,36 @@ body {
   padding-top: env(safe-area-inset-top, 0px);
 }
 
-/* iOS 26/27 Home Screen apps frost the top of the page unless a fixed,
-   full-width element covers the status-bar edge. The strip declares an opaque
-   colour for that edge and paints nothing, so it does not cover the header. */
+/* Shown on iOS only. WebKit hides the Home Screen scroll blur when a fixed,
+   full-width, opaque box covers the top edge. */
 .ios-top-edge {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 80;
-  height: 12px;
-  background-color: #000000;
-  -webkit-background-clip: text;
-  background-clip: text;
-  pointer-events: none;
+  display: none;
+}
+
+@supports (-webkit-touch-callout: none) {
+  .ios-top-edge {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 80;
+    /* Fresh installs report a 0 safe area, and a strip under about 10px is ignored. */
+    height: max(12px, env(safe-area-inset-top, 0px));
+    background-color: #000000;
+    pointer-events: none;
+  }
+
+  #root { /* pragma: allowlist secret */
+    padding-top: max(12px, env(safe-area-inset-top, 0px));
+  }
+
+  header {
+    position: sticky;
+    top: max(12px, env(safe-area-inset-top, 0px));
+    z-index: 30;
+    background-color: #000000;
+  }
 }
 
 .safe-area-bottom {

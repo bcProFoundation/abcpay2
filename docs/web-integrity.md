@@ -38,7 +38,7 @@ The same comparison runs every hour in GitHub Actions. A failure means the live 
 
 ## Independent rebuild
 
-The web build is deterministic for a given commit, lockfile, Node version, and `VITE_API_URL`. Anyone can rebuild from the public source and compare the result with the live site:
+The web build is deterministic for a given commit, lockfile, Node version, and `VITE_API_URL`. The JavaScript also embeds `git rev-parse HEAD`, so rebuild from a git checkout of that commit. A source archive without git metadata produces a different bundle. Anyone can rebuild from the public source and compare the result with the live site:
 
 ```bash
 git clone https://github.com/bcProFoundation/abcpay2.git

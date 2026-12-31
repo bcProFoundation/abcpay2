@@ -152,7 +152,10 @@ export function WalletDetailPage() {
     <div className="max-w-lg mx-auto pb-8">
       <header
         className="px-4 py-8 text-center"
-        style={{ background: `linear-gradient(180deg, ${config.backgroundColor}44 0%, transparent 100%)` }}
+        style={{
+          backgroundColor: '#000000',
+          backgroundImage: `linear-gradient(180deg, ${config.backgroundColor}44 0%, transparent 100%)`
+        }}
       >
         <div className="flex items-center justify-center gap-2 mb-4">
           <CoinBadge coin={wallet.coin} />
