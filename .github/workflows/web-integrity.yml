@@ -1,0 +1,95 @@
+name: Web integrity
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Hourly comparison of the public site with the GitHub-built manifest.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.10.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web app
+        env:
+          VITE_API_URL: /cws/api
+        run: pnpm --filter @bcpros/abcpay-models --filter @bcpros/abcpay-wallet-core --filter @bcpros/abcpay-web build
+
+      - name: Hash web dist
+        run: |
+          node scripts/hash-web-dist.mjs apps/abcpay-web/dist SHA256SUMS
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "node=$(node -v)"
+            echo "pnpm=$(pnpm -v)"
+            echo "vite_api_url=/cws/api"
+          } > BUILDINFO.txt
+          tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+            -C apps/abcpay-web/dist -czf abcpay-web-dist.tar.gz .
+
+      - name: Upload build manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: abcpay-web-${{ github.sha }}
+          path: |
+            SHA256SUMS
+            BUILDINFO.txt
+            abcpay-web-dist.tar.gz
+          if-no-files-found: error
+
+      - name: Publish GitHub release manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="web-${GITHUB_SHA}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" SHA256SUMS BUILDINFO.txt abcpay-web-dist.tar.gz --clobber
+          else
+            gh release create "$tag" SHA256SUMS BUILDINFO.txt abcpay-web-dist.tar.gz \
+              --target "$GITHUB_SHA" \
+              --title "Web build ${GITHUB_SHA}" \
+              --notes "SHA-256 manifest and dist tarball for commit ${GITHUB_SHA}. Compare these hashes with https://v2.abcpay.cash. Do not trust a checksum file served by the wallet host."
+          fi
+
+  verify-production:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download manifest for latest main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          gh release download "web-${sha}" --pattern SHA256SUMS --dir .
+          test -s SHA256SUMS
+
+      - name: Compare live site with GitHub manifest
+        run: node scripts/verify-web-dist.mjs --url https://v2.abcpay.cash --sums SHA256SUMS
