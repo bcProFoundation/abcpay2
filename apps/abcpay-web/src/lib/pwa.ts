@@ -109,11 +109,12 @@ export async function showSystemNotification(payload: {
 
 export function formatNotificationEvent(
   event: NotificationEvent,
-  account?: { id: string; coin: SupportedCoin; label: string }
+  account?: { id: string; coin: SupportedCoin; label: string; n?: number }
 ): { title: string; body: string; url: string; tag: string } | null {
   const label = account?.label ?? 'Account';
   const coin = account?.coin ?? 'xec';
   const url = `/wallet/${event.walletId}`;
+  const singleSig = (account?.n ?? 1) <= 1;
 
   switch (event.type) {
     case 'wallet.activity': {
@@ -149,30 +150,36 @@ export function formatNotificationEvent(
       };
     }
     case 'proposal.created':
+      if (singleSig) return null;
       return {
         title: 'New payment proposal',
         body: `${event.copayerName ?? 'A copayer'} created a proposal on ${label}`,
-        url: `/wallet/${event.walletId}/proposals`,
+        url,
         tag: `proposal-created-${event.proposalId ?? event.at}`
       };
     case 'proposal.signed':
+      if (singleSig) return null;
       return {
         title: 'Proposal signed',
-        body: `A copayer signed a proposal on ${label}`,
-        url: `/wallet/${event.walletId}/proposals`,
+        body: `${event.copayerName ?? 'A copayer'} signed a proposal on ${label}`,
+        url,
         tag: `proposal-signed-${event.proposalId ?? event.at}`
       };
     case 'proposal.rejected':
       return {
-        title: 'Proposal rejected',
-        body: `A proposal was rejected on ${label}`,
-        url: `/wallet/${event.walletId}/proposals`,
+        title: singleSig ? 'Payment failed' : 'Proposal rejected',
+        body: event.message?.trim()
+          ? event.message.trim()
+          : singleSig
+            ? `The payment on ${label} failed`
+            : `A proposal was rejected on ${label}`,
+        url,
         tag: `proposal-rejected-${event.proposalId ?? event.at}`
       };
     case 'proposal.broadcast':
       return {
-        title: 'Transaction broadcast',
-        body: `Proposal broadcast on ${label}`,
+        title: singleSig ? 'Payment sent' : 'Transaction broadcast',
+        body: singleSig ? `Payment sent on ${label}` : `Proposal broadcast on ${label}`,
         url,
         tag: `proposal-broadcast-${event.proposalId ?? event.txid ?? event.at}`
       };
