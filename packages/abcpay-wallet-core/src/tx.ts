@@ -186,10 +186,19 @@ export function verifyInputSignature(
   }
 }
 
-export function signTxInputs(tx: UnsignedTx, xPrivKey: string): string[] {
+export function signTxInputs(
+  tx: UnsignedTx,
+  xPrivKey: string,
+  resolvePrivateKey?: (input: UnsignedInput) => Uint8Array | undefined
+): string[] {
   return tx.inputs.map((input, index) => {
-    const priv = derivePrivateKey(xPrivKey, input.path);
-    return signHash(priv, sighashForInput(tx, index), tx.coin);
+    const resolved = resolvePrivateKey?.(input);
+    const priv = resolved ?? derivePrivateKey(xPrivKey, input.path);
+    try {
+      return signHash(priv, sighashForInput(tx, index), tx.coin);
+    } finally {
+      resolved?.fill(0);
+    }
   });
 }
 
@@ -337,12 +346,14 @@ export function mergeCopayerSignatures(opts: {
   copayers: Array<{ copayerId: string; xPubKey: string }>;
   signatures: Record<string, string[]>;
 }): Array<Record<string, string>> {
-  return opts.tx.inputs.map((_input, inputIndex) => {
+  return opts.tx.inputs.map((input, inputIndex) => {
     const map: Record<string, string> = {};
     for (const copayer of opts.copayers) {
       const sigs = opts.signatures[copayer.copayerId];
       if (!sigs?.[inputIndex]) continue;
-      map[derivePublicKey(copayer.xPubKey, opts.tx.inputs[inputIndex].path)] = sigs[inputIndex];
+      const paymentCodeKey =
+        input.path.startsWith('payment-code/') && input.publicKeys[0] ? input.publicKeys[0] : undefined;
+      map[paymentCodeKey ?? derivePublicKey(copayer.xPubKey, input.path)] = sigs[inputIndex];
     }
     return map;
   });
@@ -363,6 +374,7 @@ export function unsignedTxFromProposal(opts: {
   fee: number;
   changeAddress?: { address: string; path: string };
   lotusPaymentCode?: { notificationBranches: [string, string, string] };
+  xecPaymentCode?: { notificationScriptHex: string };
 }): UnsignedTx {
   const totalIn = opts.inputs.reduce((sum, i) => sum + i.satoshis, 0);
   const change = totalIn - opts.amount - opts.fee;
@@ -381,6 +393,13 @@ export function unsignedTxFromProposal(opts: {
       lotusBurnBranches: opts.lotusPaymentCode.notificationBranches
     });
   }
+  if (opts.xecPaymentCode) {
+    outputs.unshift({
+      address: '',
+      satoshis: 0,
+      scriptHex: opts.xecPaymentCode.notificationScriptHex
+    });
+  }
   if (change > 0 && opts.changeAddress) {
     outputs.push({ address: opts.changeAddress.address, satoshis: change });
   }
@@ -393,6 +412,8 @@ export function signaturesByPubkeyFromCopayer(
   signatures: string[]
 ): Array<Record<string, string>> {
   return tx.inputs.map((input, i) => ({
-    [derivePublicKey(xPubKey, input.path)]: signatures[i]
+    [(input.path.startsWith('payment-code/') && input.publicKeys[0]
+      ? input.publicKeys[0]
+      : derivePublicKey(xPubKey, input.path))]: signatures[i]
   }));
 }

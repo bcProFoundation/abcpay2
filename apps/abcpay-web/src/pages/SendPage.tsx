@@ -1,7 +1,14 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { COIN_CONFIGS } from '@bcpros/abcpay-models';
-import { dustThreshold, formatAmount, toSatoshis, validateAddress, validateLotusRecipient } from '@bcpros/abcpay-wallet-core';
+import {
+  dustThreshold,
+  formatAmount,
+  toSatoshis,
+  validateAddress,
+  validateLotusRecipient,
+  validateXecRecipient
+} from '@bcpros/abcpay-wallet-core';
 import { createAndSendPayment } from '../lib/tx';
 import { useWallets } from '../context/WalletContext';
 
@@ -53,7 +60,9 @@ export function SendPage() {
       const recipientOk =
         wallet.coin === 'xpi'
           ? validateLotusRecipient(recipient, (wallet.network as 'livenet' | 'testnet') ?? 'livenet')
-          : validateAddress(wallet.coin, recipient);
+          : wallet.coin === 'xec'
+            ? validateXecRecipient(recipient, (wallet.network as 'livenet' | 'testnet') ?? 'livenet')
+            : validateAddress(wallet.coin, recipient);
       if (!recipientOk) throw new Error('Invalid recipient address');
 
       let satoshis = 0;
@@ -143,7 +152,13 @@ export function SendPage() {
               <input
                 value={toAddress}
                 onChange={e => setToAddress(e.target.value)}
-                placeholder={wallet.coin === 'xpi' ? 'xpi1 address or payment code' : `${config.unitName} address`}
+                placeholder={
+                  wallet.coin === 'xpi'
+                    ? 'xpi1 address or payment code'
+                    : wallet.coin === 'xec'
+                      ? 'ecash: address or xec payment code'
+                      : `${config.unitName} address`
+                }
                 className="w-full px-4 py-3 bg-[var(--abcpay-surface)] rounded-xl border border-white/10 focus:border-[var(--abcpay-accent)] outline-none font-mono text-sm"
               />
             </div>

@@ -19,7 +19,7 @@ import {
 import { getCredentials, removeCredentials, saveCredentials } from '../lib/credentials-store';
 import { getWalletBalance as getBalanceFromStored } from '../lib/bwc';
 import { api, type AuthContext } from '../lib/api';
-import { syncLotusPaymentCode } from '../lib/payment-code';
+import { syncLotusPaymentCode, syncXecPaymentCode } from '../lib/payment-code';
 import { prefetchTokenIcons } from '../lib/token-icons';
 import {
   applyWalletOrder,
@@ -433,7 +433,11 @@ function parseStoredCredentials(walletId: string, wallets: LocalWallet[]): Store
       walletId,
       copayerId: stored.copayerId,
       copayerName: wallet?.copayerName ?? '',
-      coin
+      coin,
+      accountPath:
+        stored.keys.accountPath ??
+        wallet?.accountPath ??
+        accountPathFor({ coin, coinType: stored.keys.coinType ?? wallet?.coinType, n })
     };
   } catch {
     return undefined;
@@ -744,6 +748,13 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           try {
             if (wallet.coin === 'xpi' && creds) {
               await syncLotusPaymentCode({
+                auth,
+                creds,
+                network: (wallet.network as 'livenet' | 'testnet') ?? 'livenet'
+              }).catch(() => undefined);
+            }
+            if (wallet.coin === 'xec' && wallet.n === 1 && creds) {
+              await syncXecPaymentCode({
                 auth,
                 creds,
                 network: (wallet.network as 'livenet' | 'testnet') ?? 'livenet'

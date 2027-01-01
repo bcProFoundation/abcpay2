@@ -322,7 +322,9 @@ export const api = {
       notifications: Array<{
         txid: string;
         vout: number;
-        branches: [string, string, string];
+        branches?: [string, string, string];
+        ephemeralPublicKey?: string;
+        recognitionTag?: string;
         confirmed: boolean;
       }>;
     }>('/v1/payment-code/notifications/', {}, headersFromAuth(auth));
@@ -334,6 +336,7 @@ export const api = {
       address: string;
       notificationOutpoint: string;
       ephemeralPublicKey: string;
+      destinationPublicKey?: string;
     }>
   ) {
     return apiFetch<{ addresses: AddressResponse[] }>(

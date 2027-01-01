@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { COIN_CONFIGS } from '@bcpros/abcpay-models';
 import type { TokenBalance } from '@bcpros/abcpay-models';
-import { isLotusPaymentCode, validateAddress } from '@bcpros/abcpay-wallet-core';
+import { isLotusPaymentCode, isXecPaymentCode, validateAddress } from '@bcpros/abcpay-wallet-core';
 import { TokenIcon } from '../components/TokenIcon';
 import { createAndSendToken } from '../lib/tx';
 import { formatTokenAtoms, parseTokenAtoms, tokenLabel } from '../lib/token-format';
@@ -71,6 +71,9 @@ export function TokenSendPage() {
       if (!recipient) throw new Error('Recipient address is required');
       if (wallet.coin === 'xpi' && isLotusPaymentCode(recipient)) {
         throw new Error('Lotus token payments require a direct address');
+      }
+      if (wallet.coin === 'xec' && isXecPaymentCode(recipient)) {
+        throw new Error('XEC token payments require a direct address');
       }
       if (!validateAddress(wallet.coin, recipient)) throw new Error('Invalid recipient address');
 

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Html5Qrcode, Html5QrcodeScannerState } from 'html5-qrcode';
-import { validateAddress, validateLotusRecipient } from '@bcpros/abcpay-wallet-core';
+import { isXecPaymentCode, validateAddress, validateLotusRecipient } from '@bcpros/abcpay-wallet-core';
 import { useWallets } from '../context/WalletContext';
 
 function parsePayload(
@@ -15,7 +15,7 @@ function parsePayload(
     const amount = url.searchParams.get('amount') ?? undefined;
     const hostAndPath = `${url.hostname}${url.pathname}`.replace(/^\/*/, '');
     const address = text.includes('?') ? text.split('?')[0] : text;
-    if (validateAddress('xec', address) || text.startsWith('ecash:')) {
+    if (isXecPaymentCode(address) || validateAddress('xec', address) || text.startsWith('ecash:')) {
       return { kind: 'address', value: address, amount, coin: 'xec' };
     }
     if (validateAddress('doge', hostAndPath) || text.startsWith('dogecoin:')) {
@@ -25,7 +25,7 @@ function parsePayload(
       return { kind: 'address', value: address.replace(/^xpi:/i, ''), amount, coin: 'xpi' };
     }
   } catch {
-    if (validateAddress('xec', text)) return { kind: 'address', value: text, coin: 'xec' };
+    if (isXecPaymentCode(text) || validateAddress('xec', text)) return { kind: 'address', value: text, coin: 'xec' };
     if (validateAddress('doge', text)) return { kind: 'address', value: text, coin: 'doge' };
     if (validateLotusRecipient(text)) return { kind: 'address', value: text, coin: 'xpi' };
   }
