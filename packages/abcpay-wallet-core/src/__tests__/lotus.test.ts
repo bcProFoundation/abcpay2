@@ -4,6 +4,7 @@ import { deriveWalletAddress } from '../address';
 import {
   decodeLotusWalletAddress,
   encodeLotusAddressFromPublicKey,
+  lotusBroadcastUrls,
   lotusKeyhashFromPublicKey,
   validateLotusAddress
 } from '../lotus';
@@ -40,5 +41,15 @@ describe('Lotus v2 addresses', () => {
 
   it('rejects a Lotus legacy lotus_ address', () => {
     expect(validateLotusAddress('lotus_16PSJMStv9sve3DfhDpiwUCa7RtqkyNBoS8RjFZSt')).toBe(false);
+  });
+});
+
+describe('Lotus broadcast nodes', () => {
+  it('drops the explorer gateway and keeps a public Chronik node for broadcast', () => {
+    expect(lotusBroadcastUrls(['http://lotusnode:10606', 'https://explorer.lotus.net'])).toEqual([
+      'http://lotusnode:10606',
+      'https://mainnet.lotus.net'
+    ]);
+    expect(lotusBroadcastUrls(['https://explorer.lotus.net'])).toEqual(['https://mainnet.lotus.net']);
   });
 });

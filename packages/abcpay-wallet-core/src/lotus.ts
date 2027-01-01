@@ -140,9 +140,27 @@ export function deriveLotusAddressFromXpub(opts: {
 }
 
 const lotusClients = new Map<string, ChronikClient>();
+const PUBLIC_LOTUS_NODE = 'https://mainnet.lotus.net';
 
 function lotusTransportFor(url: string): 'protobuf' | 'gateway' {
   return url.includes('explorer.lotus.net') ? 'gateway' : 'protobuf';
+}
+
+/** Explorer hosts answer reads, and reject `POST /broadcast-tx` with HTTP 405. */
+export function lotusBroadcastUrls(urls: string[]): string[] {
+  const nodes: string[] = [];
+  for (const raw of urls) {
+    const url = raw.trim().replace(/\/+$/, '');
+    if (!url || url.includes('explorer.lotus.net') || nodes.includes(url)) continue;
+    nodes.push(url);
+  }
+  if (!nodes.includes(PUBLIC_LOTUS_NODE)) nodes.push(PUBLIC_LOTUS_NODE);
+  return nodes;
+}
+
+function isDefinitiveBroadcastError(err: unknown): boolean {
+  const status = (err as { status?: number } | null)?.status;
+  return status === 400 || status === 404 || status === 409 || status === 413 || status === 422;
 }
 
 export function getLotusChronikClient(urls: string[]): ChronikClient {
@@ -311,10 +329,20 @@ export async function listLotusPaymentCodeNotifications(
 }
 
 export async function broadcastLotusTx(rawTxHex: string, urls: string[]): Promise<string> {
-  return withLotusClient(urls, async client => {
-    const result = await client.broadcastTx(rawTxHex);
-    return result.txid;
-  });
+  const ordered = lotusBroadcastUrls(urls);
+  let lastError: unknown;
+  for (const url of ordered) {
+    try {
+      const result = await getLotusChronikClient([url]).broadcastTx(rawTxHex);
+      return result.txid;
+    } catch (err) {
+      lastError = err;
+      // A node refusal is final. Falling through to the explorer turns that
+      // refusal into HTTP 405 and hides why the transaction was rejected.
+      if (isDefinitiveBroadcastError(err)) throw err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Lotus Chronik broadcast failed');
 }
 
 export async function getLotusFeeQuote(urls: string[]): Promise<{
