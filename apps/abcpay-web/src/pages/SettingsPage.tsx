@@ -349,9 +349,9 @@ function VersionSettingsItem() {
     githubStatus === 'checking'
       ? 'Checking GitHub build…'
       : githubStatus === 'match'
-        ? 'Server matches GitHub build'
+        ? 'Server matches its GitHub build'
         : githubStatus === 'mismatch'
-          ? 'Server does not match GitHub build'
+          ? 'Server does not match its GitHub build'
           : currentBundleName()
             ? 'Could not check GitHub build'
             : 'GitHub build check needs a production bundle';
@@ -384,8 +384,12 @@ function VersionSettingsItem() {
       >
         {githubLabel}
       </p>
+      {githubCheck?.newerBuild && githubCheck.latestCommit && (
+        <p className="text-sm text-[var(--abcpay-muted)]">Newer GitHub build {githubCheck.latestCommit}</p>
+      )}
       {githubCheck?.serverHash && githubCheck.githubHash && (
         <div className="space-y-1 text-xs font-mono break-all text-[var(--abcpay-muted)]">
+          {githubCheck.serverCommit && <p>Server commit {githubCheck.serverCommit}</p>}
           {githubCheck.githubCommit && <p>GitHub commit {githubCheck.githubCommit}</p>}
           <p>Server hash {githubCheck.serverHash}</p>
           <p>GitHub hash {githubCheck.githubHash}</p>

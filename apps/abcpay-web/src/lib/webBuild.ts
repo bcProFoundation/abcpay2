@@ -81,24 +81,58 @@ async function fetchServedBytes(path: string): Promise<ArrayBuffer> {
 
 export interface GitHubBuildCheck {
   status: GitHubBuildStatus;
+  serverCommit?: string;
   githubCommit?: string;
+  latestCommit?: string;
+  newerBuild?: boolean;
   serverHash?: string;
   githubHash?: string;
   mismatch?: { path: string; serverHash: string; githubHash: string };
+}
+
+async function fetchGitHubManifest(commit?: string): Promise<{ commit: string; sums: string } | null> {
+  const query = commit ? `?commit=${commit}` : '';
+  const manifestRes = await fetch(`${API_URL}/v1/web-integrity/${query}`, { cache: 'no-store' });
+  if (!manifestRes.ok) return null;
+  const manifest = (await manifestRes.json()) as { sums?: string; commit?: string };
+  if (!manifest.sums || !manifest.commit) return null;
+  return { commit: manifest.commit, sums: manifest.sums };
+}
+
+/** Read the commit baked into the bundle the server is serving. */
+export function commitFromBundle(script: string): string | null {
+  const marker = script.search(/index-\[A-Za-z0-9_-\]\+\\\.js/);
+  if (marker < 0) return null;
+  const nearby = script.slice(marker, marker + 240);
+  return nearby.match(/return"([a-f0-9]{40})"/)?.[1] ?? null;
+}
+
+async function servedBuildCommit(): Promise<string | null> {
+  const htmlRes = await fetch(`/?_commit=${Date.now()}`, { cache: 'no-store', headers: { Accept: 'text/html' } });
+  if (!htmlRes.ok) return null;
+  const bundle = (await htmlRes.text()).match(BUNDLE_RE)?.[1];
+  if (!bundle) return null;
+  const scriptRes = await fetch(`/assets/${bundle}?_commit=${Date.now()}`, { cache: 'no-store' });
+  if (!scriptRes.ok) return null;
+  return commitFromBundle(await scriptRes.text());
 }
 
 function formatSums(sums: Map<string, string>): string {
   return [...sums.entries()].map(([relative, hash]) => `${hash}  ${relative}`).join('\n') + '\n';
 }
 
-/** Hash the files this origin serves and compare them with the latest GitHub main build. */
+/**
+ * Hash the files this origin serves and compare them with the GitHub build
+ * for the commit those files contain. A newer GitHub main build is reported
+ * separately, so an older legitimate deploy is not treated as a mismatch.
+ */
 export async function checkServerAgainstGitHub(): Promise<GitHubBuildCheck> {
   if (!currentBundleName()) return { status: 'unavailable' };
   try {
-    const manifestRes = await fetch(`${API_URL}/v1/web-integrity/`, { cache: 'no-store' });
-    if (!manifestRes.ok) return { status: 'unavailable' };
-    const manifest = (await manifestRes.json()) as { sums?: string; commit?: string };
-    if (!manifest.sums) return { status: 'unavailable' };
+    const serverCommit = await servedBuildCommit();
+    if (!serverCommit) return { status: 'unavailable' };
+    const manifest = await fetchGitHubManifest(serverCommit);
+    if (!manifest) return { status: 'unavailable', serverCommit };
     const expected = parseSums(manifest.sums);
     const served = new Map<string, string>();
     let mismatch: GitHubBuildCheck['mismatch'];
@@ -109,10 +143,14 @@ export async function checkServerAgainstGitHub(): Promise<GitHubBuildCheck> {
         mismatch = { path: relative, serverHash: live, githubHash: hash };
       }
     }
+    const latest = await fetchGitHubManifest();
     const encoder = new TextEncoder();
     return {
       status: mismatch ? 'mismatch' : 'match',
+      serverCommit,
       githubCommit: manifest.commit,
+      latestCommit: latest?.commit,
+      newerBuild: Boolean(latest?.commit && latest.commit !== serverCommit),
       serverHash: await sha256Hex(encoder.encode(formatSums(served))),
       githubHash: await sha256Hex(encoder.encode(formatSums(expected))),
       mismatch
