@@ -160,7 +160,9 @@ export function lotusBroadcastUrls(urls: string[]): string[] {
 
 function isDefinitiveBroadcastError(err: unknown): boolean {
   const status = (err as { status?: number } | null)?.status;
-  return status === 400 || status === 404 || status === 409 || status === 413 || status === 422;
+  // 404 means this host has no broadcast route. Try the next node.
+  // A node refusal is 400, and the other 4xx statuses are protocol rejections.
+  return status === 400 || status === 409 || status === 413 || status === 422;
 }
 
 export function getLotusChronikClient(urls: string[]): ChronikClient {
@@ -337,8 +339,7 @@ export async function broadcastLotusTx(rawTxHex: string, urls: string[]): Promis
       return result.txid;
     } catch (err) {
       lastError = err;
-      // A node refusal is final. Falling through to the explorer turns that
-      // refusal into HTTP 405 and hides why the transaction was rejected.
+      // A node refusal is final. A missing broadcast route is not: try the next node.
       if (isDefinitiveBroadcastError(err)) throw err;
     }
   }

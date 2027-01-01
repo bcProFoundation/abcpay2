@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ChronikBroadcastRefusedError, ChronikClient, ChronikHttpError } from '@givelotus/chronik-client';
 import { createCredentialsFromLotusSeed } from '../lotus-recovery';
 import { deriveWalletAddress } from '../address';
 import {
+  broadcastLotusTx,
   decodeLotusWalletAddress,
   encodeLotusAddressFromPublicKey,
   lotusBroadcastUrls,
@@ -51,5 +53,40 @@ describe('Lotus broadcast nodes', () => {
       'https://mainnet.lotus.net'
     ]);
     expect(lotusBroadcastUrls(['https://explorer.lotus.net'])).toEqual(['https://mainnet.lotus.net']);
+  });
+
+  it('tries the next node when the first broadcast endpoint returns 404', async () => {
+    const seen: string[] = [];
+    const spy = vi.spyOn(ChronikClient.prototype, 'broadcastTx').mockImplementation(async function () {
+      seen.push(this.baseUrl);
+      if (this.baseUrl.includes('missing-route')) {
+        throw new ChronikHttpError('Chronik POST /broadcast-tx failed: HTTP 404', { status: 404 });
+      }
+      return { txid: 'ab'.repeat(32) };
+    });
+    try {
+      await expect(
+        broadcastLotusTx('00', ['https://missing-route.example', 'https://mainnet.lotus.net'])
+      ).resolves.toBe('ab'.repeat(32));
+      expect(seen).toEqual(['https://missing-route.example', 'https://mainnet.lotus.net']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('stops when a node refuses the transaction', async () => {
+    const seen: string[] = [];
+    const spy = vi.spyOn(ChronikClient.prototype, 'broadcastTx').mockImplementation(async function () {
+      seen.push(this.baseUrl);
+      throw new ChronikBroadcastRefusedError('indexed-fee-too-low', { status: 400 });
+    });
+    try {
+      await expect(
+        broadcastLotusTx('00', ['https://refusing-node.example', 'https://mainnet.lotus.net'])
+      ).rejects.toThrow(/indexed-fee-too-low/);
+      expect(seen).toEqual(['https://refusing-node.example']);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
