@@ -67,7 +67,7 @@ function parseSums(text: string): Map<string, string> {
   return sums;
 }
 
-async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
+async function sha256Hex(bytes: BufferSource): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -79,21 +79,45 @@ async function fetchServedBytes(path: string): Promise<ArrayBuffer> {
   return await response.arrayBuffer();
 }
 
+export interface GitHubBuildCheck {
+  status: GitHubBuildStatus;
+  githubCommit?: string;
+  serverHash?: string;
+  githubHash?: string;
+  mismatch?: { path: string; serverHash: string; githubHash: string };
+}
+
+function formatSums(sums: Map<string, string>): string {
+  return [...sums.entries()].map(([relative, hash]) => `${hash}  ${relative}`).join('\n') + '\n';
+}
+
 /** Hash the files this origin serves and compare them with the latest GitHub main build. */
-export async function checkServerAgainstGitHub(): Promise<GitHubBuildStatus> {
-  if (!currentBundleName()) return 'unavailable';
+export async function checkServerAgainstGitHub(): Promise<GitHubBuildCheck> {
+  if (!currentBundleName()) return { status: 'unavailable' };
   try {
     const manifestRes = await fetch(`${API_URL}/v1/web-integrity/`, { cache: 'no-store' });
-    if (!manifestRes.ok) return 'unavailable';
-    const manifest = (await manifestRes.json()) as { sums?: string };
-    if (!manifest.sums) return 'unavailable';
+    if (!manifestRes.ok) return { status: 'unavailable' };
+    const manifest = (await manifestRes.json()) as { sums?: string; commit?: string };
+    if (!manifest.sums) return { status: 'unavailable' };
     const expected = parseSums(manifest.sums);
+    const served = new Map<string, string>();
+    let mismatch: GitHubBuildCheck['mismatch'];
     for (const [relative, hash] of expected) {
       const live = await sha256Hex(await fetchServedBytes(relative));
-      if (live !== hash) return 'mismatch';
+      served.set(relative, live);
+      if (!mismatch && live !== hash) {
+        mismatch = { path: relative, serverHash: live, githubHash: hash };
+      }
     }
-    return 'match';
+    const encoder = new TextEncoder();
+    return {
+      status: mismatch ? 'mismatch' : 'match',
+      githubCommit: manifest.commit,
+      serverHash: await sha256Hex(encoder.encode(formatSums(served))),
+      githubHash: await sha256Hex(encoder.encode(formatSums(expected))),
+      mismatch
+    };
   } catch {
-    return 'unavailable';
+    return { status: 'unavailable' };
   }
 }
