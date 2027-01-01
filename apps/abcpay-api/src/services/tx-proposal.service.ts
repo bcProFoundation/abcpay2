@@ -336,66 +336,50 @@ export class TxProposalService {
         throw new Error('sendMax requires exactly one output');
       }
       const utxos = await walletService.getUtxos(walletId);
-      const max = computeMaxSend({
-        coin: wallet.coin as SupportedCoin,
-        utxos,
-        feePerKb,
-        m: wallet.m,
-        n: wallet.n,
-        outputCount: paymentCode || xecPaymentCode ? 2 : 1,
-        extraBytes: xecPaymentCode ? xecPaymentCodeNotificationOutputSize() - 34 : 0
-      });
-      fee = max.fee;
-      amount = max.amount;
-      proposal.outputs[0].amount = max.amount;
-      inputs = await this.deriveProposalInputs(wallet, walletCopayers, max.inputs);
       changeAddress = undefined;
-      if (coin === 'xpi' && inputs.length > 0) {
+      if (coin === 'xpi') {
         const quote = await getLotusFeeQuote(config.chronik.xpiUrls);
         const network = wallet.network as 'livenet' | 'testnet';
-        const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
-        fee = priceLotusPayment(
-          lotusFeeTx({
-            inputs,
-            outputs: proposal.outputs,
-            paymentCode: paymentCode ?? undefined
-          }),
-          quote,
-          network
-        );
-        amount = totalIn - fee;
-        if (amount < quote.dustLimitAtoms) {
-          const used = new Set(inputs.map(input => `${input.txid}:${input.vout}`));
-          const rest = utxos
-            .filter(utxo => !utxo.token && !used.has(`${utxo.txid}:${utxo.vout}`))
-            .sort((a, b) => b.satoshis - a.satoshis);
-          for (const utxo of rest) {
-            inputs = await this.deriveProposalInputs(wallet, walletCopayers, [
-              ...inputs.map(input => ({
-                txid: input.txid,
-                vout: input.vout,
-                satoshis: input.satoshis,
-                address: input.address,
-                path: input.path
-              })),
-              utxo
-            ]);
-            const nextTotal = inputs.reduce((sum, input) => sum + input.satoshis, 0);
-            fee = priceLotusPayment(
-              lotusFeeTx({
-                inputs,
-                outputs: proposal.outputs,
-                paymentCode: paymentCode ?? undefined
-              }),
-              quote,
-              network
-            );
-            amount = nextTotal - fee;
-            if (amount >= quote.dustLimitAtoms) break;
+        const spendable = utxos
+          .filter(utxo => !utxo.token)
+          .sort((a, b) => b.satoshis - a.satoshis);
+        let best: { inputs: ProposalInput[]; fee: number; amount: number } | undefined;
+        for (let count = 1; count <= spendable.length; count++) {
+          const candidate = await this.deriveProposalInputs(wallet, walletCopayers, spendable.slice(0, count));
+          const candidateFee = priceLotusPayment(
+            lotusFeeTx({
+              inputs: candidate,
+              outputs: proposal.outputs,
+              paymentCode: paymentCode ?? undefined
+            }),
+            quote,
+            network
+          );
+          const totalIn = candidate.reduce((sum, input) => sum + input.satoshis, 0);
+          const candidateAmount = totalIn - candidateFee;
+          if (candidateAmount >= quote.dustLimitAtoms && (!best || candidateAmount > best.amount)) {
+            best = { inputs: candidate, fee: candidateFee, amount: candidateAmount };
           }
         }
-        if (amount < quote.dustLimitAtoms) throw new Error('Insufficient funds');
+        if (!best) throw new Error('Insufficient funds');
+        inputs = best.inputs;
+        fee = best.fee;
+        amount = best.amount;
         proposal.outputs[0].amount = amount;
+      } else {
+        const max = computeMaxSend({
+          coin: wallet.coin as SupportedCoin,
+          utxos,
+          feePerKb,
+          m: wallet.m,
+          n: wallet.n,
+          outputCount: paymentCode || xecPaymentCode ? 2 : 1,
+          extraBytes: xecPaymentCode ? xecPaymentCodeNotificationOutputSize() - 34 : 0
+        });
+        fee = max.fee;
+        amount = max.amount;
+        proposal.outputs[0].amount = max.amount;
+        inputs = await this.deriveProposalInputs(wallet, walletCopayers, max.inputs);
       }
     } else if (!inputs || inputs.length === 0) {
       const utxos = await walletService.getUtxos(walletId);
@@ -522,7 +506,7 @@ export class TxProposalService {
         // The omitted change becomes part of the fee, so report the actual fee.
         fee = totalIn - amount;
         changeAddress = undefined;
-      } else if (!changeAddress) {
+      } else if (!changeAddress && change > 0) {
         const alternate = await walletService.createAddress(walletId, true);
         changeAddress = { address: alternate.address, path: alternate.path };
       }

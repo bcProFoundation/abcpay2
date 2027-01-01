@@ -357,14 +357,16 @@ export async function broadcastLotusTx(rawTxHex: string, urls: string[]): Promis
 }
 
 export async function getLotusFeeQuote(urls: string[]): Promise<LotusFeeQuote> {
-  const status = await withLotusClient(urls, client => client.status());
-  const atomsPerKcu = Number(status.feeRate?.atomsPerKcu);
-  const floorAtomsPerKcu = Number(status.feeRate?.floorAtomsPerKcu);
-  const dustLimitAtoms = Number(status.dustLimitAtoms);
-  if (![atomsPerKcu, floorAtomsPerKcu, dustLimitAtoms].every(value => Number.isFinite(value) && value > 0)) {
-    throw new Error('Lotus node did not publish a fee rate');
-  }
-  return { atomsPerKcu, floorAtomsPerKcu, dustLimitAtoms };
+  return withLotusClient(urls, async client => {
+    const status = await client.status();
+    const atomsPerKcu = Number(status.feeRate?.atomsPerKcu);
+    const floorAtomsPerKcu = Number(status.feeRate?.floorAtomsPerKcu);
+    const dustLimitAtoms = Number(status.dustLimitAtoms);
+    if (![atomsPerKcu, floorAtomsPerKcu, dustLimitAtoms].every(value => Number.isFinite(value) && value > 0)) {
+      throw new Error('Lotus node did not publish a fee rate');
+    }
+    return { atomsPerKcu, floorAtomsPerKcu, dustLimitAtoms };
+  });
 }
 
 function ceilDiv(numerator: number, denominator: number): number {
