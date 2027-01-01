@@ -36,6 +36,8 @@ The checker downloads each published path from the live origin, hashes the bytes
 
 The same comparison runs every hour in GitHub Actions. A failure means the live site does not match the latest `main` build: either production has not been updated yet, or the host is serving different files.
 
+Settings also hashes the files the browser received and compares them with the GitHub `SHA256SUMS` for the latest `main` build. The wallet API fetches that GitHub manifest because the page CSP cannot load GitHub release assets directly. The Version row reports whether the server matches the GitHub build.
+
 ## Independent rebuild
 
 The web build is deterministic for a given commit, lockfile, Node version, and `VITE_API_URL`. The JavaScript also embeds `git rev-parse HEAD`, so rebuild from a git checkout of that commit. A source archive without git metadata produces a different bundle. Anyone can rebuild from the public source and compare the result with the live site:

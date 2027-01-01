@@ -18,9 +18,11 @@ import { tokenLabel } from '../lib/token-format';
 import { IosHomeScreenNotice } from '../components/IosHomeScreenNotice';
 import {
   applyWebUpdate,
+  checkServerAgainstGitHub,
   checkWebBuild,
   currentBundleName,
   runningCommit,
+  type GitHubBuildStatus,
   type WebBuildStatus
 } from '../lib/webBuild';
 
@@ -286,6 +288,7 @@ export function SettingsPage() {
 function VersionSettingsItem() {
   const commit = runningCommit();
   const [status, setStatus] = useState<WebBuildStatus | 'checking'>('checking');
+  const [githubStatus, setGithubStatus] = useState<GitHubBuildStatus | 'checking'>('checking');
   const [updating, setUpdating] = useState(false);
 
   useEffect(() => {
@@ -296,16 +299,22 @@ function VersionSettingsItem() {
     const refresh = () => {
       const current = ++generation;
       setStatus('checking');
+      setGithubStatus('checking');
       window.clearTimeout(timeout);
       timeout = window.setTimeout(() => {
         if (!cancelled && current === generation) {
           setStatus(statusNow => (statusNow === 'checking' ? 'unavailable' : statusNow));
+          setGithubStatus(statusNow => (statusNow === 'checking' ? 'unavailable' : statusNow));
         }
-      }, 4000);
+      }, 15000);
       void checkWebBuild().then(next => {
         if (cancelled || current !== generation) return;
-        window.clearTimeout(timeout);
         setStatus(next);
+      });
+      void checkServerAgainstGitHub().then(next => {
+        if (cancelled || current !== generation) return;
+        window.clearTimeout(timeout);
+        setGithubStatus(next);
       });
     };
 
@@ -332,6 +341,17 @@ function VersionSettingsItem() {
             ? 'Could not check'
             : 'Development build';
 
+  const githubLabel =
+    githubStatus === 'checking'
+      ? 'Checking GitHub build…'
+      : githubStatus === 'match'
+        ? 'Server matches GitHub build'
+        : githubStatus === 'mismatch'
+          ? 'Server does not match GitHub build'
+          : currentBundleName()
+            ? 'Could not check GitHub build'
+            : 'GitHub build check needs a production bundle';
+
   return (
     <div className="p-4 bg-[var(--abcpay-surface)] rounded-xl space-y-2">
       <div className="flex justify-between items-start gap-4">
@@ -353,6 +373,13 @@ function VersionSettingsItem() {
           </button>
         )}
       </div>
+      <p
+        className={`text-sm ${
+          githubStatus === 'mismatch' ? 'text-red-400' : 'text-[var(--abcpay-muted)]'
+        }`}
+      >
+        {githubLabel}
+      </p>
     </div>
   );
 }

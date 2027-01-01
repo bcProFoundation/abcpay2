@@ -20,6 +20,7 @@ function isPublicPath(method: string, path: string): boolean {
   const route = path.split('?')[0] ?? path;
   if (path === '/health') return true;
   if (method === 'GET' && route === '/v5/node-info') return true;
+  if (method === 'GET' && route.match(/^\/v1\/web-integrity\/?$/)) return true;
   if (method === 'POST' && (path === '/v1/wallets/' || path === '/v2/wallets/')) return true;
   if (method === 'POST' && path.match(/^\/v[12]\/wallets\/[^/]+\/copayers\/?$/)) return true;
   if (method === 'GET' && path.startsWith('/v3/fiatrates/')) return true;
