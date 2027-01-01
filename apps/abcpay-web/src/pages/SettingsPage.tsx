@@ -22,6 +22,7 @@ import {
   checkWebBuild,
   currentBundleName,
   runningCommit,
+  type GitHubBuildCheck,
   type GitHubBuildStatus,
   type WebBuildStatus
 } from '../lib/webBuild';
@@ -289,6 +290,7 @@ function VersionSettingsItem() {
   const commit = runningCommit();
   const [status, setStatus] = useState<WebBuildStatus | 'checking'>('checking');
   const [githubStatus, setGithubStatus] = useState<GitHubBuildStatus | 'checking'>('checking');
+  const [githubCheck, setGithubCheck] = useState<GitHubBuildCheck | null>(null);
   const [updating, setUpdating] = useState(false);
 
   useEffect(() => {
@@ -300,6 +302,7 @@ function VersionSettingsItem() {
       const current = ++generation;
       setStatus('checking');
       setGithubStatus('checking');
+      setGithubCheck(null);
       window.clearTimeout(timeout);
       timeout = window.setTimeout(() => {
         if (!cancelled && current === generation) {
@@ -314,7 +317,8 @@ function VersionSettingsItem() {
       void checkServerAgainstGitHub().then(next => {
         if (cancelled || current !== generation) return;
         window.clearTimeout(timeout);
-        setGithubStatus(next);
+        setGithubStatus(next.status);
+        setGithubCheck(next);
       });
     };
 
@@ -380,6 +384,20 @@ function VersionSettingsItem() {
       >
         {githubLabel}
       </p>
+      {githubCheck?.serverHash && githubCheck.githubHash && (
+        <div className="space-y-1 text-xs font-mono break-all text-[var(--abcpay-muted)]">
+          {githubCheck.githubCommit && <p>GitHub commit {githubCheck.githubCommit}</p>}
+          <p>Server hash {githubCheck.serverHash}</p>
+          <p>GitHub hash {githubCheck.githubHash}</p>
+          {githubCheck.mismatch && (
+            <>
+              <p>Differing file {githubCheck.mismatch.path}</p>
+              <p>Server file hash {githubCheck.mismatch.serverHash}</p>
+              <p>GitHub file hash {githubCheck.mismatch.githubHash}</p>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
