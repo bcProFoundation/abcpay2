@@ -21,7 +21,13 @@ import {
   isLotusPaymentCode,
   isLotusPaymentCodePath,
   lotusPaymentCodeNotificationMarker,
-  validateAddress
+  isXecPaymentCode,
+  isXecPaymentCodePath,
+  parseXecPaymentCodeNotification,
+  validateAddress,
+  xecPaymentCodeNotificationOutputSize,
+  xecPaymentCodePublicKeyMatchesAddress,
+  xecPaymentCodeScriptPubKey
 } from '@bcpros/abcpay-wallet-core';
 import { db } from '../db';
 import { addresses, copayers, txProposals, wallets } from '../db/schema';
@@ -54,6 +60,22 @@ export class TxProposalService {
     const addrRows = await db.select().from(addresses).where(eq(addresses.walletId, wallet.walletId));
     return utxos.map(utxo => {
       const row = addrRows.find(a => a.address === utxo.address);
+      if (wallet.coin === 'xec' && isXecPaymentCodePath(row?.path ?? utxo.path)) {
+        const publicKey = (row?.publicKeys as string[] | undefined)?.[0];
+        if (!publicKey || !xecPaymentCodePublicKeyMatchesAddress(publicKey, utxo.address, wallet.network as 'livenet' | 'testnet')) {
+          throw new Error('Payment-code destination is missing its public key');
+        }
+        return {
+          txid: utxo.txid,
+          vout: utxo.vout,
+          satoshis: utxo.satoshis,
+          address: utxo.address,
+          path: row?.path ?? utxo.path ?? '',
+          publicKeys: [publicKey],
+          scriptPubKey: xecPaymentCodeScriptPubKey(utxo.address),
+          ephemeralPublicKey: row?.ephemeralPublicKey ?? undefined
+        };
+      }
       if (wallet.coin === 'xpi' && isLotusPaymentCodePath(row?.path ?? utxo.path)) {
         const decoded = decodeLotusWalletAddress(
           utxo.address,
@@ -171,6 +193,29 @@ export class TxProposalService {
     if (!proposal) throw new Error('No proposal provided');
 
     const paymentCode = proposal.lotusPaymentCode;
+    const xecPaymentCode = proposal.xecPaymentCode;
+    if (paymentCode && xecPaymentCode) {
+      throw new Error('A proposal cannot carry both Lotus and XEC payment codes');
+    }
+    if (xecPaymentCode) {
+      if (wallet.coin !== 'xec') throw new Error('XEC payment codes are only valid for XEC');
+      if (wallet.n !== 1) throw new Error('XEC payment codes require a single-signature wallet');
+      if (proposal.tokenId) throw new Error('XEC token payments require a direct address');
+      const network = wallet.network as 'livenet' | 'testnet';
+      if (!isXecPaymentCode(xecPaymentCode.paymentCode, network)) {
+        throw new Error('Invalid XEC payment code');
+      }
+      if (!validateAddress('xec', xecPaymentCode.destinationAddress)) {
+        throw new Error('Payment-code destination must be an XEC address');
+      }
+      if (proposal.outputs.length !== 1 || proposal.outputs[0]?.toAddress !== xecPaymentCode.destinationAddress) {
+        throw new Error('Payment-code proposal must pay the derived destination');
+      }
+      const parsed = parseXecPaymentCodeNotification(xecPaymentCode.notificationScriptHex);
+      if (!parsed || parsed.ephemeralPublicKey !== xecPaymentCode.ephemeralPublicKey.toLowerCase()) {
+        throw new Error('Payment-code notification is invalid');
+      }
+    }
     if (paymentCode) {
       if (wallet.coin !== 'xpi') throw new Error('Payment codes are only valid for Lotus');
       if (proposal.tokenId) throw new Error('Lotus token payments require a direct address');
@@ -233,7 +278,8 @@ export class TxProposalService {
         feePerKb,
         m: wallet.m,
         n: wallet.n,
-        outputCount: paymentCode ? 2 : 1
+        outputCount: paymentCode || xecPaymentCode ? 2 : 1,
+        extraBytes: xecPaymentCode ? xecPaymentCodeNotificationOutputSize() - 34 : 0
       });
       fee = max.fee;
       amount = max.amount;
@@ -257,7 +303,8 @@ export class TxProposalService {
         feePerKb,
         m: wallet.m,
         n: wallet.n,
-        outputCount: proposal.outputs.length + 1 + (paymentCode ? 1 : 0)
+        outputCount: proposal.outputs.length + 1 + (paymentCode || xecPaymentCode ? 1 : 0),
+        extraBytes: xecPaymentCode ? xecPaymentCodeNotificationOutputSize() - 34 : 0
       });
       fee = selected.fee;
       inputs = await this.deriveProposalInputs(wallet, walletCopayers, selected.inputs);
@@ -286,6 +333,12 @@ export class TxProposalService {
       const addrRows = await db.select().from(addresses).where(eq(addresses.walletId, walletId));
       inputs = inputs.map(input => {
         const row = addrRows.find(a => a.address === input.address);
+        if (
+          (wallet.coin === 'xec' && isXecPaymentCodePath(row?.path ?? input.path)) ||
+          (wallet.coin === 'xpi' && isLotusPaymentCodePath(row?.path ?? input.path))
+        ) {
+          return input;
+        }
         const derived = deriveWalletAddress({
           coin: wallet.coin as SupportedCoin,
           network: wallet.network as 'livenet' | 'testnet',
@@ -311,7 +364,13 @@ export class TxProposalService {
           quote.atomsPerKcu
         );
       } else {
-        const size = estimateTxSize(inputs.length, proposal.outputs.length + 1, wallet.n, wallet.m);
+        const size =
+          estimateTxSize(
+            inputs.length,
+            proposal.outputs.length + 1 + (xecPaymentCode ? 1 : 0),
+            wallet.n,
+            wallet.m
+          ) + (xecPaymentCode ? xecPaymentCodeNotificationOutputSize() - 34 : 0);
         fee = Math.max(1, Math.ceil((size * feePerKb) / 1000));
       }
       const dust = dustThreshold(wallet.coin as SupportedCoin);
@@ -344,6 +403,7 @@ export class TxProposalService {
         message: proposal.message,
         changeAddress,
         lotusPaymentCode: paymentCode ?? null,
+        xecPaymentCode: xecPaymentCode ?? null,
         inputs,
         status: 'pending',
         signatures: {},
@@ -597,6 +657,7 @@ export class TxProposalService {
       message: proposal.message ?? undefined,
       changeAddress: proposal.changeAddress ?? undefined,
       lotusPaymentCode: proposal.lotusPaymentCode ?? undefined,
+      xecPaymentCode: proposal.xecPaymentCode ?? undefined,
       inputs: proposal.inputs ?? [],
       requiredSignatures: requiredM,
       requiredRejections: 1,

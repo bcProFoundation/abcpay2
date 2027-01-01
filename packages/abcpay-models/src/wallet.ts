@@ -194,6 +194,13 @@ export const lotusPaymentCodePaymentSchema = z.object({
   notificationBranches: z.tuple([z.string(), z.string(), z.string()])
 });
 
+export const xecPaymentCodePaymentSchema = z.object({
+  paymentCode: z.string(),
+  ephemeralPublicKey: z.string(),
+  destinationAddress: z.string(),
+  notificationScriptHex: z.string()
+});
+
 export type ProposalInput = z.infer<typeof proposalInputSchema>;
 
 export const txProposalSchema = z.object({
@@ -216,6 +223,7 @@ export const txProposalSchema = z.object({
     })
   ),
   lotusPaymentCode: lotusPaymentCodePaymentSchema.optional(),
+  xecPaymentCode: xecPaymentCodePaymentSchema.optional(),
   amount: z.number(),
   fee: z.number(),
   feePerKb: z.number(),
@@ -269,7 +277,8 @@ export const createTxProposalRequestSchema = z.object({
       payProUrl: z.string().optional(),
       inputs: z.array(proposalInputSchema).optional(),
       changeAddress: z.object({ address: z.string(), path: z.string() }).optional(),
-      lotusPaymentCode: lotusPaymentCodePaymentSchema.optional()
+      lotusPaymentCode: lotusPaymentCodePaymentSchema.optional(),
+      xecPaymentCode: xecPaymentCodePaymentSchema.optional()
     })
   )
 });

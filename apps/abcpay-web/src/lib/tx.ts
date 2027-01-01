@@ -3,7 +3,11 @@ import {
   assembleTxHex,
   mergeCopayerSignatures,
   createLotusPaymentCodeSend,
+  createXecPaymentCodeSend,
   isLotusPaymentCode,
+  isXecPaymentCode,
+  isXecPaymentCodePath,
+  recoverXecPaymentCodeSecret,
   signLotusPayment,
   signTxInputs,
   unsignedTxFromProposal,
@@ -26,7 +30,8 @@ export function proposalToUnsignedTx(proposal: TxProposal) {
     amount: proposal.amount,
     fee: proposal.fee,
     changeAddress: proposal.changeAddress,
-    lotusPaymentCode: proposal.lotusPaymentCode
+    lotusPaymentCode: proposal.lotusPaymentCode,
+    xecPaymentCode: proposal.xecPaymentCode
   });
 }
 
@@ -68,7 +73,16 @@ export async function signAndMaybeBroadcast(
     return api.broadcastTxProposal(auth, signed.id, signedLotus.raw);
   }
 
-  const signatures = signTxInputs(verified.verifiedTx, creds.xPrivKey);
+  const signatures = signTxInputs(verified.verifiedTx, creds.xPrivKey, input => {
+    if (!isXecPaymentCodePath(input.path)) return undefined;
+    if (!input.ephemeralPublicKey) throw new Error('Payment-code input is missing its notification key');
+    return recoverXecPaymentCodeSecret({
+      mnemonic: creds.mnemonic,
+      accountPath: creds.accountPath,
+      ephemeralPublicKey: input.ephemeralPublicKey,
+      network: proposal.network as 'livenet' | 'testnet'
+    }).secret;
+  });
   const signed = await api.signTxProposal(auth, proposal.id, signatures);
   rememberProposalChangeAddress(auth.walletId, proposal);
 
@@ -87,11 +101,16 @@ export async function createAndSendPayment(opts: {
 }): Promise<{ proposal: TxProposal; txid?: string }> {
   const wallet = await api.getWallet(opts.auth);
   const network = (wallet.network as 'livenet' | 'testnet') ?? 'livenet';
-  const paymentCodeSend =
+  const lotusPaymentCodeSend =
     wallet.coin === 'xpi' && isLotusPaymentCode(opts.toAddress, network)
       ? createLotusPaymentCodeSend(opts.toAddress, BigInt(Math.max(opts.satoshis, 1)), network)
       : undefined;
-  const destination = paymentCodeSend?.destinationAddress ?? opts.toAddress;
+  const xecPaymentCodeSend =
+    wallet.coin === 'xec' && isXecPaymentCode(opts.toAddress, network)
+      ? createXecPaymentCodeSend(opts.toAddress, network)
+      : undefined;
+  const destination =
+    lotusPaymentCodeSend?.destinationAddress ?? xecPaymentCodeSend?.destinationAddress ?? opts.toAddress;
   const created = await api.createTxProposal(opts.auth, {
     proposals: [
       {
@@ -104,12 +123,20 @@ export async function createAndSendPayment(opts: {
         ],
         sendMax: opts.sendMax,
         feePerKb: opts.feePerKb,
-        lotusPaymentCode: paymentCodeSend
+        lotusPaymentCode: lotusPaymentCodeSend
           ? {
-              paymentCode: paymentCodeSend.paymentCode,
-              ephemeralPublicKey: paymentCodeSend.ephemeralPublicKey,
-              destinationAddress: paymentCodeSend.destinationAddress,
-              notificationBranches: paymentCodeSend.notificationBranches
+              paymentCode: lotusPaymentCodeSend.paymentCode,
+              ephemeralPublicKey: lotusPaymentCodeSend.ephemeralPublicKey,
+              destinationAddress: lotusPaymentCodeSend.destinationAddress,
+              notificationBranches: lotusPaymentCodeSend.notificationBranches
+            }
+          : undefined,
+        xecPaymentCode: xecPaymentCodeSend
+          ? {
+              paymentCode: xecPaymentCodeSend.paymentCode,
+              ephemeralPublicKey: xecPaymentCodeSend.ephemeralPublicKey,
+              destinationAddress: xecPaymentCodeSend.destinationAddress,
+              notificationScriptHex: xecPaymentCodeSend.notificationScriptHex
             }
           : undefined
       }
@@ -120,13 +147,22 @@ export async function createAndSendPayment(opts: {
     amountSat: opts.sendMax ? undefined : opts.satoshis,
     sendMax: opts.sendMax,
     feePerKb: opts.feePerKb,
-    lotusPaymentCode: paymentCodeSend
+    lotusPaymentCode: lotusPaymentCodeSend
       ? {
-          paymentCode: paymentCodeSend.paymentCode,
-          destinationAddress: paymentCodeSend.destinationAddress,
-          ephemeralPublicKey: paymentCodeSend.ephemeralPublicKey,
-          ephemeralSecretHex: paymentCodeSend.ephemeralSecretHex,
-          notificationBranches: paymentCodeSend.notificationBranches
+          paymentCode: lotusPaymentCodeSend.paymentCode,
+          destinationAddress: lotusPaymentCodeSend.destinationAddress,
+          ephemeralPublicKey: lotusPaymentCodeSend.ephemeralPublicKey,
+          ephemeralSecretHex: lotusPaymentCodeSend.ephemeralSecretHex,
+          notificationBranches: lotusPaymentCodeSend.notificationBranches
+        }
+      : undefined,
+    xecPaymentCode: xecPaymentCodeSend
+      ? {
+          paymentCode: xecPaymentCodeSend.paymentCode,
+          destinationAddress: xecPaymentCodeSend.destinationAddress,
+          ephemeralPublicKey: xecPaymentCodeSend.ephemeralPublicKey,
+          ephemeralSecretHex: xecPaymentCodeSend.ephemeralSecretHex,
+          notificationScriptHex: xecPaymentCodeSend.notificationScriptHex
         }
       : undefined
   };

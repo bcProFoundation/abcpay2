@@ -33,4 +33,11 @@ export async function ensurePaymentCodeColumns(): Promise<void> {
   await client`ALTER TABLE addresses ALTER COLUMN path TYPE varchar(160)`;
   await client`ALTER TABLE addresses ADD COLUMN IF NOT EXISTS ephemeral_public_key varchar(64)`;
   await client`ALTER TABLE tx_proposals ADD COLUMN IF NOT EXISTS lotus_payment_code jsonb`;
+  await client`ALTER TABLE tx_proposals ADD COLUMN IF NOT EXISTS xec_payment_code jsonb`;
+  const [column] = await client`
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_name = 'tx_proposals' AND column_name = 'xec_payment_code'
+  `;
+  if (!column) throw new Error('tx_proposals.xec_payment_code is missing');
 }

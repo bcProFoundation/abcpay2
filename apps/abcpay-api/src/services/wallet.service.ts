@@ -14,6 +14,9 @@ import {
   relativePath,
   decodeLotusWalletAddress,
   lotusPaymentCodePath,
+  validateAddress,
+  xecPaymentCodePath,
+  xecPaymentCodePublicKeyMatchesAddress,
   scanSingleSigAccountOnChain,
   verifyDiscoverCandidateProof,
   type OnChainAccountScanResult,
@@ -596,10 +599,12 @@ export class WalletService {
     if (wallet.status !== 'complete') throw new Error('Wallet is not complete');
 
     const walletCopayers = await db.select().from(copayers).where(eq(copayers.walletId, walletId));
-    const existing = await db
-      .select()
-      .from(addresses)
-      .where(and(eq(addresses.walletId, walletId), eq(addresses.isChange, isChange)));
+    const existing = (
+      await db
+        .select()
+        .from(addresses)
+        .where(and(eq(addresses.walletId, walletId), eq(addresses.isChange, isChange)))
+    ).filter(row => !row.path.startsWith('payment-code/'));
 
     const storedCounter = isChange ? (wallet.changeAddressIndex ?? 0) : (wallet.addressIndex ?? 0);
     const usedIndexes = new Set<number>();
@@ -650,7 +655,8 @@ export class WalletService {
       .select()
       .from(addresses)
       .where(and(eq(addresses.walletId, walletId), eq(addresses.isChange, false)));
-    if (existing[0]) return existing[0];
+    const hd = existing.find(row => !row.path.startsWith('payment-code/'));
+    if (hd) return hd;
     return this.createAddress(walletId, false);
   }
 
@@ -891,28 +897,54 @@ export class WalletService {
       address: string;
       notificationOutpoint: string;
       ephemeralPublicKey: string;
+      destinationPublicKey?: string;
     }>
   ) {
     const [wallet] = await db.select().from(wallets).where(eq(wallets.walletId, walletId)).limit(1);
     if (!wallet) throw new Error('Wallet not found');
-    if (wallet.coin !== 'xpi') throw new Error('Payment codes are only available for Lotus wallets');
+    if (wallet.coin !== 'xpi' && wallet.coin !== 'xec') {
+      throw new Error('Payment codes are only available for Lotus and XEC wallets');
+    }
+    if (wallet.coin === 'xec' && wallet.n !== 1) {
+      throw new Error('XEC payment codes require a single-signature wallet');
+    }
     if (wallet.status !== 'complete') throw new Error('Wallet is not complete');
 
     const stored = [];
     for (const destination of destinations) {
-      const decoded = decodeLotusWalletAddress(destination.address, wallet.network as 'livenet' | 'testnet');
-      if (decoded.type !== 1) throw new Error('Payment-code destination must be a Lotus type-1 address');
+      const network = wallet.network as 'livenet' | 'testnet';
+      let canonicalAddress: string;
+      let publicKeys: string[] = [];
+      let path: string;
+      if (wallet.coin === 'xec') {
+        if (!validateAddress('xec', destination.address)) {
+          throw new Error('Payment-code destination must be an XEC address');
+        }
+        if (
+          !destination.destinationPublicKey ||
+          !xecPaymentCodePublicKeyMatchesAddress(destination.destinationPublicKey, destination.address, network)
+        ) {
+          throw new Error('Payment-code destination is missing its public key');
+        }
+        canonicalAddress = destination.address;
+        publicKeys = [destination.destinationPublicKey.toLowerCase()];
+        path = xecPaymentCodePath(destination.notificationOutpoint);
+      } else {
+        const decoded = decodeLotusWalletAddress(destination.address, network);
+        if (decoded.type !== 1) throw new Error('Payment-code destination must be a Lotus type-1 address');
+        canonicalAddress = decoded.address;
+        path = lotusPaymentCodePath(destination.notificationOutpoint);
+      }
       if (!/^[0-9a-f]{64}$/i.test(destination.ephemeralPublicKey)) {
         throw new Error('Payment-code destination is missing its notification key');
       }
       if (!/^[0-9a-f]{64}:\d+$/i.test(destination.notificationOutpoint)) {
         throw new Error('Payment-code notification outpoint is invalid');
       }
-      const path = lotusPaymentCodePath(destination.notificationOutpoint);
       const [existing] = await db
         .select()
         .from(addresses)
-        .where(and(eq(addresses.walletId, walletId), eq(addresses.address, decoded.address)))
+        .where(and(eq(addresses.walletId, walletId), eq(addresses.address, canonicalAddress)))
         .limit(1);
       if (existing) {
         stored.push(existing);
@@ -922,9 +954,9 @@ export class WalletService {
         .insert(addresses)
         .values({
           walletId,
-          address: decoded.address,
+          address: canonicalAddress,
           path,
-          publicKeys: [],
+          publicKeys,
           ephemeralPublicKey: destination.ephemeralPublicKey.toLowerCase(),
           coin: wallet.coin,
           network: wallet.network,
@@ -935,7 +967,7 @@ export class WalletService {
       const [row] = await db
         .select()
         .from(addresses)
-        .where(and(eq(addresses.walletId, walletId), eq(addresses.address, decoded.address)))
+        .where(and(eq(addresses.walletId, walletId), eq(addresses.address, canonicalAddress)))
         .limit(1);
       if (!row) throw new Error('Failed to store payment-code address');
       stored.push(row);

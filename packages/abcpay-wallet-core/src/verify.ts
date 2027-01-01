@@ -5,7 +5,8 @@ import {
   decodeAddress,
   deriveWalletAddress,
   scriptKey,
-  scriptPubKeyHexFromAddress
+  scriptPubKeyHexFromAddress,
+  validateAddress
 } from './address';
 import { compactSize, equalBytes, hexToBytes } from './bytes';
 import { dustThreshold, minRelayFeePerKb } from './coinselect';
@@ -15,6 +16,12 @@ import { tokenSendScript, type TokenProtocol } from './tokens';
 import { estimateTxSize, type TxOutput, type UnsignedInput, type UnsignedTx } from './tx';
 import { decodeLotusWalletAddress } from './lotus';
 import { isLotusPaymentCode, isLotusPaymentCodePath } from './lotus-payment-code';
+import {
+  isXecPaymentCode,
+  isXecPaymentCodePath,
+  xecPaymentCodeNotificationOutputSize,
+  xecPaymentCodePublicKeyMatchesAddress
+} from './xec-payment-code';
 
 export interface VerifyProposalIntent {
   toAddress: string;
@@ -33,6 +40,13 @@ export interface VerifyProposalIntent {
     ephemeralPublicKey: string;
     ephemeralSecretHex?: string;
     notificationBranches: [string, string, string];
+  };
+  xecPaymentCode?: {
+    paymentCode: string;
+    destinationAddress: string;
+    ephemeralPublicKey: string;
+    ephemeralSecretHex?: string;
+    notificationScriptHex: string;
   };
 }
 
@@ -98,6 +112,12 @@ export interface VerifyProposalShape {
     ephemeralPublicKey: string;
     notificationBranches: [string, string, string];
   };
+  xecPaymentCode?: {
+    paymentCode: string;
+    destinationAddress: string;
+    ephemeralPublicKey: string;
+    notificationScriptHex: string;
+  };
   inputs?: VerifyProposalInput[];
   signatures?: Record<string, string[]>;
   actions?: Array<{ copayerId: string }>;
@@ -120,6 +140,11 @@ function requirePaymentCodeVerify(): typeof import('./lotus-payment-code') {
 }
 
 import * as paymentCodeVerifyModule from './lotus-payment-code';
+import * as xecPaymentCodeVerifyModule from './xec-payment-code';
+
+function requireXecPaymentCodeVerify(): typeof import('./xec-payment-code') {
+  return xecPaymentCodeVerifyModule;
+}
 
 function outpointKey(txid: string, vout: number): string {
   return `${txid}:${vout}`;
@@ -223,7 +248,31 @@ export function verifyProposal(opts: {
   let tokenInputAtoms = 0n;
   for (const input of inputs) {
     const key = outpointKey(input.txid, input.vout);
-    if (coin === 'xpi' && isLotusPaymentCodePath(input.path)) {
+    if (coin === 'xec' && isXecPaymentCodePath(input.path)) {
+      try {
+        if (!validateAddress('xec', input.address)) {
+          return fail('R6', `input ${key} payment-code address is invalid`);
+        }
+        if (!/^[0-9a-f]{64}$/i.test(input.ephemeralPublicKey ?? '')) {
+          return fail('R6', `input ${key} is missing its payment-code notification key`);
+        }
+        if (!(wallet.usedAddresses ?? []).includes(input.address)) {
+          return fail('R6', `input ${key} payment-code address is not a known wallet address`);
+        }
+        const pubkey = input.publicKeys?.[0];
+        if (!pubkey || input.publicKeys.length !== 1 || !xecPaymentCodePublicKeyMatchesAddress(pubkey, input.address, network)) {
+          return fail('R6', `input ${key} payment-code public key does not match its address`);
+        }
+        if (
+          input.scriptPubKey &&
+          input.scriptPubKey.toLowerCase() !== scriptPubKeyHexFromAddress(coin, input.address).toLowerCase()
+        ) {
+          return fail('R6', `input ${key} scriptPubKey does not match its address`);
+        }
+      } catch (err) {
+        return fail('R6', `input ${key} payment-code address is invalid: ${(err as Error).message}`);
+      }
+    } else if (coin === 'xpi' && isLotusPaymentCodePath(input.path)) {
       try {
         const decoded = decodeLotusWalletAddress(input.address, network);
         if (decoded.type !== 1) {
@@ -373,7 +422,7 @@ export function verifyProposal(opts: {
     ) {
       return fail('R7', 'non-token send must not carry token fields');
     }
-    if (tokenOutputs.length > 0 || opReturnOutputs.length > 0) {
+    if (tokenOutputs.length > 0 || (opReturnOutputs.length > 0 && !intent.xecPaymentCode && !proposal.xecPaymentCode)) {
       return fail('R3', 'non-token send must not carry token outputs or OP_RETURN');
     }
     if (plainOutputs.length > 2 || plainOutputs.length < 1) {
@@ -381,6 +430,51 @@ export function verifyProposal(opts: {
     }
     if (assembled.length > 2) {
       return fail('R3', `XEC send must have at most 2 outputs, found ${assembled.length}`);
+    }
+  }
+
+  if (intent.xecPaymentCode || proposal.xecPaymentCode) {
+    const payment = intent.xecPaymentCode;
+    const recorded = proposal.xecPaymentCode;
+    if (!payment || !recorded) {
+      return fail('R1', 'payment-code send is missing its notification');
+    }
+    if (coin !== 'xec') {
+      return fail('R1', 'XEC payment codes are only valid for XEC');
+    }
+    if (isTokenSend) {
+      return fail('R1', 'XEC token payments require a direct address');
+    }
+    if (
+      payment.paymentCode !== recorded.paymentCode ||
+      payment.destinationAddress !== recorded.destinationAddress ||
+      payment.ephemeralPublicKey !== recorded.ephemeralPublicKey ||
+      payment.notificationScriptHex !== recorded.notificationScriptHex
+    ) {
+      return fail('R1', 'proposal payment-code notification does not match the send intent');
+    }
+    if (!isXecPaymentCode(payment.paymentCode, network)) {
+      return fail('R1', 'intent recipient is not an XEC payment code');
+    }
+    if (intent.toAddress !== payment.destinationAddress) {
+      return fail('R1', 'payment-code destination does not match the intended recipient');
+    }
+    if (payment.ephemeralSecretHex) {
+      try {
+        const { verifyXecPaymentCodeSend } = requireXecPaymentCodeVerify();
+        verifyXecPaymentCodeSend(
+          {
+            paymentCode: payment.paymentCode,
+            destinationAddress: payment.destinationAddress,
+            ephemeralPublicKey: payment.ephemeralPublicKey,
+            ephemeralSecretHex: payment.ephemeralSecretHex,
+            notificationScriptHex: payment.notificationScriptHex
+          },
+          network
+        );
+      } catch (err) {
+        return fail('R1', (err as Error).message);
+      }
     }
   }
 
@@ -539,8 +633,9 @@ export function verifyProposal(opts: {
     (sum, output) => sum + serializedOutputSize(output),
     0
   );
+  const notificationBytes = proposal.xecPaymentCode ? xecPaymentCodeNotificationOutputSize() : 0;
   const estimatedSize =
-    estimateTxSize(inputs.length, regularOutputCount, wallet.n, wallet.m) + scriptBytes;
+    estimateTxSize(inputs.length, regularOutputCount, wallet.n, wallet.m) + scriptBytes + notificationBytes;
   const fee = totalIn - assembled.reduce((sum, output) => sum + output.amount, 0);
   if (fee !== proposal.fee) {
     return fail('R5', `proposal fee ${proposal.fee} does not match recomputed fee ${fee}`);
@@ -674,6 +769,13 @@ export function verifyProposal(opts: {
       address: '',
       satoshis: 0,
       lotusBurnBranches: proposal.lotusPaymentCode.notificationBranches
+    });
+  }
+  if (proposal.xecPaymentCode) {
+    verifiedOutputs.unshift({
+      address: '',
+      satoshis: 0,
+      scriptHex: proposal.xecPaymentCode.notificationScriptHex
     });
   }
 

@@ -54,10 +54,12 @@ export function computeMaxSend(opts: {
   m?: number;
   n?: number;
   outputCount?: number;
+  extraBytes?: number;
 }): MaxSendResult {
   const feePerKb = Math.max(minRelayFeePerKb(opts.coin), opts.feePerKb ?? defaultFeePerKb(opts.coin));
   const dust = dustThreshold(opts.coin);
   const outputCount = opts.outputCount ?? 1;
+  const extraBytes = opts.extraBytes ?? 0;
   const candidates = opts.utxos.filter(isSpendableUtxo).sort((a, b) => b.satoshis - a.satoshis);
   if (candidates.length === 0) {
     throw new Error('No spendable balance: all funds are locked or token-bearing');
@@ -69,7 +71,7 @@ export function computeMaxSend(opts: {
   let totalInput = 0;
   for (let count = 1; count <= candidates.length; count++) {
     totalInput += candidates[count - 1].satoshis;
-    const size = estimateTxSize(count, outputCount, opts.n ?? 1, opts.m ?? 1);
+    const size = estimateTxSize(count, outputCount, opts.n ?? 1, opts.m ?? 1) + extraBytes;
     const fee = Math.max(1, Math.ceil((size * feePerKb) / 1000));
     const amount = totalInput - fee;
     if (!best || amount > best.amount) {
@@ -94,6 +96,7 @@ export function selectUtxos(opts: {
   m?: number;
   n?: number;
   outputCount?: number;
+  extraBytes?: number;
 }): CoinSelectResult {
   const feePerKb = Math.max(minRelayFeePerKb(opts.coin), opts.feePerKb ?? defaultFeePerKb(opts.coin));
   const minFeePerKb = minRelayFeePerKb(opts.coin);
@@ -108,7 +111,7 @@ export function selectUtxos(opts: {
   for (const utxo of sorted) {
     selected.push(utxo);
     totalInput += utxo.satoshis;
-    const size = estimateTxSize(selected.length, opts.outputCount ?? 2, n, m);
+    const size = estimateTxSize(selected.length, opts.outputCount ?? 2, n, m) + (opts.extraBytes ?? 0);
     const targetFee = Math.max(1, Math.ceil((size * feePerKb) / 1000));
     minFee = Math.max(1, Math.ceil((size * minFeePerKb) / 1000));
 

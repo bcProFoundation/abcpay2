@@ -17,5 +17,6 @@ export * from './auth';
 export * from './chronik';
 export * from './lotus';
 export * from './lotus-payment-code';
+export * from './xec-payment-code';
 export * from './lotus-recovery';
 export * from './backup-envelope';

@@ -3,10 +3,15 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { COIN_CONFIGS } from '@bcpros/abcpay-models';
 import type { NotificationEvent } from '@bcpros/abcpay-models';
-import { formatAmount, lotusPaymentCodeFromSeed, lotusSeedFromCredentials } from '@bcpros/abcpay-wallet-core';
+import {
+  formatAmount,
+  lotusPaymentCodeFromSeed,
+  lotusSeedFromCredentials,
+  xecPaymentCodeFromMnemonic
+} from '@bcpros/abcpay-wallet-core';
 import { getReceiveAddress, deserializeWallet } from '../lib/bwc';
 import { useWallets } from '../context/WalletContext';
-import { syncLotusPaymentCode } from '../lib/payment-code';
+import { syncLotusPaymentCode, syncXecPaymentCode } from '../lib/payment-code';
 import { useNotifications } from '../context/NotificationContext';
 import { PaymentRequestsCard } from '../components/PaymentRequestsCard';
 
@@ -54,12 +59,30 @@ export function ReceivePage() {
   }, [walletFound, id, getWalletCredentials]);
 
   useEffect(() => {
-    if (!walletFound || !id || wallet?.coin !== 'xpi') {
+    if (!walletFound || !id || (wallet?.coin !== 'xpi' && wallet?.coin !== 'xec')) {
       setPaymentCode('');
       setReceiveMode('address');
       return;
     }
     const creds = credentialsFor(id);
+    const network = (wallet.network as 'livenet' | 'testnet') ?? 'livenet';
+    if (wallet.coin === 'xec') {
+      if (!creds?.mnemonic || !creds.accountPath || wallet.n !== 1) {
+        setPaymentCode('');
+        setReceiveMode('address');
+        return;
+      }
+      try {
+        setPaymentCode(xecPaymentCodeFromMnemonic(creds.mnemonic, creds.accountPath, network).address);
+      } catch (err) {
+        setError((err as Error).message);
+      }
+      const auth = authFor(id);
+      if (auth) {
+        void syncXecPaymentCode({ auth, creds, network }).catch(() => undefined);
+      }
+      return;
+    }
     const seed = creds ? lotusSeedFromCredentials(creds) : undefined;
     if (!seed) {
       setPaymentCode('');
@@ -67,7 +90,7 @@ export function ReceivePage() {
       return;
     }
     try {
-      const derived = lotusPaymentCodeFromSeed(seed, (wallet.network as 'livenet' | 'testnet') ?? 'livenet');
+      const derived = lotusPaymentCodeFromSeed(seed, network);
       setPaymentCode(derived.address);
     } catch (err) {
       setError((err as Error).message);
@@ -79,18 +102,20 @@ export function ReceivePage() {
       void syncLotusPaymentCode({
         auth,
         creds,
-        network: (wallet.network as 'livenet' | 'testnet') ?? 'livenet'
+        network
       }).catch(() => undefined);
     }
     // credentialsFor/authFor change identity when balances refresh; key this on the wallet id.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [walletFound, id, wallet?.coin, wallet?.network]);
+  }, [walletFound, id, wallet?.coin, wallet?.network, wallet?.n]);
 
   // Default Lotus Receive to the reusable payment code once per wallet, then leave the toggle alone.
   useEffect(() => {
     if (!walletFound || !id) return;
-    setReceiveMode(wallet?.coin === 'xpi' ? 'payment-code' : 'address');
-  }, [walletFound, id, wallet?.coin]);
+    setReceiveMode(
+      wallet?.coin === 'xpi' || (wallet?.coin === 'xec' && wallet.n === 1) ? 'payment-code' : 'address'
+    );
+  }, [walletFound, id, wallet?.coin, wallet?.n]);
 
   useEffect(() => {
     if (!id) return;
@@ -120,6 +145,8 @@ export function ReceivePage() {
   }
 
   const config = COIN_CONFIGS[wallet.coin];
+  const showingPaymentCode = receiveMode === 'payment-code' && Boolean(paymentCode);
+  const shownReceiveValue = showingPaymentCode ? paymentCode : address;
   const amountLabel =
     payment?.amount !== undefined ? `+${formatAmount(wallet.coin, payment.amount)}` : '';
 
@@ -163,34 +190,39 @@ export function ReceivePage() {
           </div>
         )}
 
-        {(receiveMode === 'payment-code' ? paymentCode : address) && (
+        {shownReceiveValue && (
           <>
             <div className="inline-block p-4 bg-white rounded-2xl mb-6">
-              <QRCodeSVG value={receiveMode === 'payment-code' ? paymentCode : address} size={200} />
+              <QRCodeSVG value={shownReceiveValue} size={200} />
             </div>
             <p className="text-sm text-[var(--abcpay-muted)] mb-2">
-              {receiveMode === 'payment-code' ? 'Your reusable payment code' : 'Your receiving address'}
+              {showingPaymentCode ? 'Your reusable payment code' : 'Your receiving address'}
             </p>
             <p className="font-mono text-sm break-all px-4 mb-3">
-              {receiveMode === 'payment-code' ? paymentCode : address}
+              {shownReceiveValue}
             </p>
-            {receiveMode === 'payment-code' && (
+            {showingPaymentCode && (
               <p className="text-xs text-[var(--abcpay-muted)] px-6 mb-4">
                 Share this code publicly. Each payment arrives on a fresh private address.
               </p>
             )}
-            {wallet.coin === 'xec' && (
+            {wallet.coin === 'xec' && showingPaymentCode && (
+              <p className="text-xs text-[var(--abcpay-muted)] px-6 mb-4">
+                XEC payments to this code arrive privately. Send tokens to the Address tab.
+              </p>
+            )}
+            {wallet.coin === 'xec' && !showingPaymentCode && (
               <p className="text-xs text-[var(--abcpay-muted)] px-6 mb-6">
                 SLP and ALP tokens sent to this address appear as tiles in this wallet.
               </p>
             )}
             <button
               onClick={() =>
-                navigator.clipboard.writeText(receiveMode === 'payment-code' ? paymentCode : address)
+                navigator.clipboard.writeText(shownReceiveValue)
               }
               className="px-6 py-3 bg-[var(--abcpay-accent)] rounded-xl font-medium"
             >
-              {receiveMode === 'payment-code' ? 'Copy payment code' : 'Copy Address'}
+              {showingPaymentCode ? 'Copy payment code' : 'Copy Address'}
             </button>
           </>
         )}

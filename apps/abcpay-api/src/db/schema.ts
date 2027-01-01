@@ -118,6 +118,7 @@ export const txProposals = pgTable('tx_proposals', {
   message: text('message'),
   changeAddress: jsonb('change_address'),
   lotusPaymentCode: jsonb('lotus_payment_code'),
+  xecPaymentCode: jsonb('xec_payment_code'),
   inputs: jsonb('inputs').notNull().default([]),
   status: varchar('status', { length: 20 }).notNull().default('pending'),
   raw: text('raw'),

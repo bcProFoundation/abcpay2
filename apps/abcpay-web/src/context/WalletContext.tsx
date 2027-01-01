@@ -19,7 +19,7 @@ import {
 import { getCredentials, removeCredentials, saveCredentials } from '../lib/credentials-store';
 import { getWalletBalance as getBalanceFromStored } from '../lib/bwc';
 import { api, type AuthContext } from '../lib/api';
-import { syncLotusPaymentCode } from '../lib/payment-code';
+import { syncLotusPaymentCode, syncXecPaymentCode } from '../lib/payment-code';
 import { prefetchTokenIcons } from '../lib/token-icons';
 import {
   applyWalletOrder,
@@ -433,7 +433,11 @@ function parseStoredCredentials(walletId: string, wallets: LocalWallet[]): Store
       walletId,
       copayerId: stored.copayerId,
       copayerName: wallet?.copayerName ?? '',
-      coin
+      coin,
+      accountPath:
+        stored.keys.accountPath ??
+        wallet?.accountPath ??
+        accountPathFor({ coin, coinType: stored.keys.coinType ?? wallet?.coinType, n })
     };
   } catch {
     return undefined;
@@ -749,6 +753,13 @@ export function WalletProvider({ children }: { children: ReactNode }) {
                 network: (wallet.network as 'livenet' | 'testnet') ?? 'livenet'
               }).catch(() => undefined);
             }
+            if (wallet.coin === 'xec' && wallet.n === 1 && creds) {
+              await syncXecPaymentCode({
+                auth,
+                creds,
+                network: (wallet.network as 'livenet' | 'testnet') ?? 'livenet'
+              }).catch(() => undefined);
+            }
             const remoteBalance = await api.getBalance(auth);
             result.balance = remoteBalance.totalAmount;
             result.tokenCount = remoteBalance.tokens?.length ?? 0;
@@ -851,6 +862,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, [refreshBalancesOnce]);
 
   const walletIds = wallets.map(wallet => wallet.id).join(',');
+  const watchesXecPaymentCodes = wallets.some(wallet => wallet.coin === 'xec' && wallet.n === 1);
   useEffect(() => {
     if (wallets.length > 0) {
       void refreshBalances();
@@ -859,6 +871,16 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     // events keep balances current after that; pull-to-reload for a hard sync.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [walletIds]);
+
+  // Payment-code destinations are unknown until a scan registers them, so a
+  // payment cannot arrive as activity on an already-watched address.
+  useEffect(() => {
+    if (!watchesXecPaymentCodes) return;
+    const timer = window.setInterval(() => {
+      void refreshBalances();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [watchesXecPaymentCodes, refreshBalances]);
 
   return (
     <WalletContext.Provider

@@ -25,6 +25,13 @@ export interface SendIntent {
     ephemeralSecretHex?: string;
     notificationBranches: [string, string, string];
   };
+  xecPaymentCode?: {
+    paymentCode: string;
+    destinationAddress: string;
+    ephemeralPublicKey: string;
+    ephemeralSecretHex?: string;
+    notificationScriptHex: string;
+  };
 }
 
 export class ProposalVerificationError extends Error {
@@ -189,6 +196,13 @@ export function intentFromProposal(proposal: TxProposal): SendIntent {
       lotusPaymentCode: proposal.lotusPaymentCode
     };
   }
+  if (proposal.xecPaymentCode) {
+    return {
+      toAddress: proposal.xecPaymentCode.destinationAddress,
+      amountSat: payment.amount,
+      xecPaymentCode: proposal.xecPaymentCode
+    };
+  }
   return { toAddress: payment.toAddress, amountSat: payment.amount };
 }
 
@@ -228,7 +242,8 @@ export async function verifyProposalBeforeSign(opts: {
     tokenType: intent.tokenType,
     atoms: intent.atoms,
     feePerKb: intent.feePerKb,
-    lotusPaymentCode: intent.lotusPaymentCode
+    lotusPaymentCode: intent.lotusPaymentCode,
+    xecPaymentCode: intent.xecPaymentCode
   };
   const result = verifyProposal({ intent: verifyIntent, proposal, wallet: facts, chain });
   if (!result.ok) {

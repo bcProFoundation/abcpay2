@@ -1,12 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Html5Qrcode, Html5QrcodeScannerState } from 'html5-qrcode';
-import { validateAddress, validateLotusRecipient } from '@bcpros/abcpay-wallet-core';
+import { isXecPaymentCode, validateAddress, validateLotusRecipient } from '@bcpros/abcpay-wallet-core';
 import { useWallets } from '../context/WalletContext';
 
 function parsePayload(
   raw: string
-): { kind: 'address' | 'wallet'; value: string; amount?: string; coin?: 'xec' | 'doge' | 'xpi' } | null {
+): {
+  kind: 'address' | 'wallet';
+  value: string;
+  amount?: string;
+  coin?: 'xec' | 'doge' | 'xpi';
+  network?: 'livenet' | 'testnet';
+} | null {
   const text = raw.trim();
   if (/^[a-f0-9]{32}$/i.test(text)) return { kind: 'wallet', value: text };
 
@@ -15,8 +21,13 @@ function parsePayload(
     const amount = url.searchParams.get('amount') ?? undefined;
     const hostAndPath = `${url.hostname}${url.pathname}`.replace(/^\/*/, '');
     const address = text.includes('?') ? text.split('?')[0] : text;
-    if (validateAddress('xec', address) || text.startsWith('ecash:')) {
-      return { kind: 'address', value: address, amount, coin: 'xec' };
+    const xecNetwork = isXecPaymentCode(address, 'livenet')
+      ? 'livenet'
+      : isXecPaymentCode(address, 'testnet')
+        ? 'testnet'
+        : undefined;
+    if (xecNetwork || validateAddress('xec', address) || text.startsWith('ecash:')) {
+      return { kind: 'address', value: address, amount, coin: 'xec', network: xecNetwork };
     }
     if (validateAddress('doge', hostAndPath) || text.startsWith('dogecoin:')) {
       return { kind: 'address', value: hostAndPath, amount, coin: 'doge' };
@@ -25,7 +36,14 @@ function parsePayload(
       return { kind: 'address', value: address.replace(/^xpi:/i, ''), amount, coin: 'xpi' };
     }
   } catch {
-    if (validateAddress('xec', text)) return { kind: 'address', value: text, coin: 'xec' };
+    const xecNetwork = isXecPaymentCode(text, 'livenet')
+      ? 'livenet'
+      : isXecPaymentCode(text, 'testnet')
+        ? 'testnet'
+        : undefined;
+    if (xecNetwork || validateAddress('xec', text)) {
+      return { kind: 'address', value: text, coin: 'xec', network: xecNetwork };
+    }
     if (validateAddress('doge', text)) return { kind: 'address', value: text, coin: 'doge' };
     if (validateLotusRecipient(text)) return { kind: 'address', value: text, coin: 'xpi' };
   }
@@ -68,10 +86,16 @@ export function ScanPage() {
       return;
     }
     const list = walletsRef.current;
-    const wallet =
-      list.find(w => (parsed.coin ? w.coin === parsed.coin : true) && w.status === 'complete') ?? list[0];
+    const wallet = parsed.network
+      ? list.find(
+          w =>
+            w.coin === parsed.coin &&
+            w.status === 'complete' &&
+            (w.network ?? 'livenet') === parsed.network
+        )
+      : list.find(w => (parsed.coin ? w.coin === parsed.coin : true) && w.status === 'complete') ?? list[0];
     if (!wallet) {
-      setError('Create a wallet first');
+      setError(parsed.network ? 'No wallet matches this payment-code network' : 'Create a wallet first');
       return;
     }
     const qs = new URLSearchParams({ to: parsed.value });

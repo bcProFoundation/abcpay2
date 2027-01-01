@@ -12,7 +12,12 @@ import {
   NOTIFICATION_PATH,
   type NotificationEvent
 } from '@bcpros/abcpay-models';
-import { getFeeEstimate, chainFromCoin, listLotusPaymentCodeNotifications } from '@bcpros/abcpay-wallet-core';
+import {
+  getFeeEstimate,
+  chainFromCoin,
+  listLotusPaymentCodeNotifications,
+  listXecPaymentCodeNotifications
+} from '@bcpros/abcpay-wallet-core';
 import { walletService } from './services/wallet.service';
 import { COPAYER_NOT_IN_WALLET, txProposalService } from './services/tx-proposal.service';
 import { psbtService } from './services/psbt.service';
@@ -294,8 +299,16 @@ export function createApp() {
       const walletId = c.req.header('x-wallet-id');
       if (!walletId) return c.json({ code: 'NOT_FOUND', message: 'Wallet not found' }, 404);
       const wallet = await walletService.getWallet(walletId);
-      if (!wallet || wallet.coin !== 'xpi') {
-        return c.json({ code: 'BAD_REQUEST', message: 'Payment codes are only available for Lotus wallets' }, 400);
+      if (!wallet || (wallet.coin !== 'xpi' && wallet.coin !== 'xec')) {
+        return c.json({ code: 'BAD_REQUEST', message: 'Payment codes are only available for Lotus and XEC wallets' }, 400);
+      }
+      if (wallet.coin === 'xec') {
+        const notifications = await listXecPaymentCodeNotifications({
+          xecUrls: config.chronik.xecUrls,
+          dogeUrls: config.chronik.dogeUrls,
+          xpiUrls: config.chronik.xpiUrls
+        });
+        return c.json({ notifications });
       }
       const notifications = await listLotusPaymentCodeNotifications(
         config.chronik.xpiUrls,
