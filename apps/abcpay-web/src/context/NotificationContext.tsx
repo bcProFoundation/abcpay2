@@ -266,7 +266,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
             ? {
                 id: currentAccount.id,
                 coin: currentAccount.coin,
-                label: labelForAccount(currentAccount)
+                label: labelForAccount(currentAccount),
+                n: currentAccount.n
               }
             : undefined
         );
