@@ -1,54 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Html5Qrcode, Html5QrcodeScannerState } from 'html5-qrcode';
-import { isXecPaymentCode, validateAddress, validateLotusRecipient } from '@bcpros/abcpay-wallet-core';
 import { useWallets } from '../context/WalletContext';
-
-function parsePayload(
-  raw: string
-): {
-  kind: 'address' | 'wallet';
-  value: string;
-  amount?: string;
-  coin?: 'xec' | 'doge' | 'xpi';
-  network?: 'livenet' | 'testnet';
-} | null {
-  const text = raw.trim();
-  if (/^[a-f0-9]{32}$/i.test(text)) return { kind: 'wallet', value: text };
-
-  try {
-    const url = new URL(text.includes(':') && !text.startsWith('http') ? text.replace(/^([^:]+):/, '$1://') : text);
-    const amount = url.searchParams.get('amount') ?? undefined;
-    const hostAndPath = `${url.hostname}${url.pathname}`.replace(/^\/*/, '');
-    const address = text.includes('?') ? text.split('?')[0] : text;
-    const xecNetwork = isXecPaymentCode(address, 'livenet')
-      ? 'livenet'
-      : isXecPaymentCode(address, 'testnet')
-        ? 'testnet'
-        : undefined;
-    if (xecNetwork || validateAddress('xec', address) || text.startsWith('ecash:')) {
-      return { kind: 'address', value: address, amount, coin: 'xec', network: xecNetwork };
-    }
-    if (validateAddress('doge', hostAndPath) || text.startsWith('dogecoin:')) {
-      return { kind: 'address', value: hostAndPath, amount, coin: 'doge' };
-    }
-    if (validateLotusRecipient(address) || text.startsWith('xpi:') || text.startsWith('xpi1')) {
-      return { kind: 'address', value: address.replace(/^xpi:/i, ''), amount, coin: 'xpi' };
-    }
-  } catch {
-    const xecNetwork = isXecPaymentCode(text, 'livenet')
-      ? 'livenet'
-      : isXecPaymentCode(text, 'testnet')
-        ? 'testnet'
-        : undefined;
-    if (xecNetwork || validateAddress('xec', text)) {
-      return { kind: 'address', value: text, coin: 'xec', network: xecNetwork };
-    }
-    if (validateAddress('doge', text)) return { kind: 'address', value: text, coin: 'doge' };
-    if (validateLotusRecipient(text)) return { kind: 'address', value: text, coin: 'xpi' };
-  }
-  return null;
-}
+import { parseScanPayload } from '../lib/scan-payload';
 
 async function stopScanner(qr: Html5Qrcode): Promise<void> {
   try {
@@ -64,7 +18,10 @@ async function stopScanner(qr: Html5Qrcode): Promise<void> {
 
 export function ScanPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { wallets } = useWallets();
+  const forWalletId = searchParams.get('for');
+  const forTokenId = searchParams.get('token');
   const [manual, setManual] = useState('');
   const [error, setError] = useState('');
   // Unique id per mount so React StrictMode remounts do not share a stale scanner DOM.
@@ -74,34 +31,44 @@ export function ScanPage() {
   walletsRef.current = wallets;
   const navigatingRef = useRef(false);
 
-  function handlePayload(raw: string) {
-    const parsed = parsePayload(raw);
+  function handlePayload(raw: string): boolean {
+    const parsed = parseScanPayload(raw);
     if (!parsed) {
       setError('Unrecognized QR payload');
-      return;
+      return false;
     }
     if (parsed.kind === 'wallet') {
       navigatingRef.current = true;
       navigate(`/join-wallet?walletId=${parsed.value}`);
-      return;
+      return true;
     }
     const list = walletsRef.current;
-    const wallet = parsed.network
-      ? list.find(
-          w =>
-            w.coin === parsed.coin &&
-            w.status === 'complete' &&
-            (w.network ?? 'livenet') === parsed.network
-        )
-      : list.find(w => (parsed.coin ? w.coin === parsed.coin : true) && w.status === 'complete') ?? list[0];
+    const requested = forWalletId ? list.find(w => w.id === forWalletId && w.status === 'complete') : undefined;
+    if (requested && parsed.coin && requested.coin !== parsed.coin) {
+      setError('This QR code is for a different coin');
+      return false;
+    }
+    const wallet = requested
+      ?? (parsed.network
+        ? list.find(
+            w =>
+              w.coin === parsed.coin &&
+              w.status === 'complete' &&
+              (w.network ?? 'livenet') === parsed.network
+          )
+        : list.find(w => (parsed.coin ? w.coin === parsed.coin : true) && w.status === 'complete') ?? list[0]);
     if (!wallet) {
       setError(parsed.network ? 'No wallet matches this payment-code network' : 'Create a wallet first');
-      return;
+      return false;
     }
     const qs = new URLSearchParams({ to: parsed.value });
     if (parsed.amount) qs.set('amount', parsed.amount);
     navigatingRef.current = true;
-    navigate(`/wallet/${wallet.id}/send?${qs.toString()}`);
+    const sendPath = forTokenId && wallet.id === forWalletId
+      ? `/wallet/${wallet.id}/send-token/${forTokenId}`
+      : `/wallet/${wallet.id}/send`;
+    navigate(`${sendPath}?${qs.toString()}`);
+    return true;
   }
 
   useEffect(() => {
@@ -115,6 +82,10 @@ export function ScanPage() {
           { fps: 8, qrbox: 220 },
           (decoded: string) => {
             if (cancelled || navigatingRef.current) return;
+            if (!parseScanPayload(decoded)) {
+              setError('Unrecognized QR payload');
+              return;
+            }
             navigatingRef.current = true;
             void (async () => {
               await stopScanner(qr);
@@ -161,7 +132,9 @@ export function ScanPage() {
         />
         <button
           type="button"
-          onClick={() => handlePayload(manual)}
+          onClick={() => {
+            handlePayload(manual);
+          }}
           className="w-full py-3 bg-[var(--abcpay-accent)] rounded-xl"
         >
           Continue
