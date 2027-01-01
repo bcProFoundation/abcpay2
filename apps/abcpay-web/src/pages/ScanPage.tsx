@@ -48,6 +48,10 @@ export function ScanPage() {
       setError('This QR code is for a different coin');
       return false;
     }
+    if (requested && parsed.network && (requested.network ?? 'livenet') !== parsed.network) {
+      setError('This QR code is for a different network');
+      return false;
+    }
     const wallet = requested
       ?? (parsed.network
         ? list.find(
@@ -62,7 +66,7 @@ export function ScanPage() {
       return false;
     }
     const qs = new URLSearchParams({ to: parsed.value });
-    if (parsed.amount) qs.set('amount', parsed.amount);
+    if (parsed.amount && !forTokenId) qs.set('amount', parsed.amount);
     navigatingRef.current = true;
     const sendPath = forTokenId && wallet.id === forWalletId
       ? `/wallet/${wallet.id}/send-token/${forTokenId}`
@@ -82,14 +86,14 @@ export function ScanPage() {
           { fps: 8, qrbox: 220 },
           (decoded: string) => {
             if (cancelled || navigatingRef.current) return;
-            if (!parseScanPayload(decoded)) {
-              setError('Unrecognized QR payload');
-              return;
-            }
             navigatingRef.current = true;
             void (async () => {
               await stopScanner(qr);
-              if (!cancelled) handlePayload(decoded);
+              if (cancelled) return;
+              if (!handlePayload(decoded)) {
+                navigatingRef.current = false;
+                await start();
+              }
             })();
           },
           () => undefined

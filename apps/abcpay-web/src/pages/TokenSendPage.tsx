@@ -23,7 +23,8 @@ export function TokenSendPage() {
 
   const [token, setToken] = useState<TokenBalance | null>(null);
   const [toAddress, setToAddress] = useState(() => searchParams.get('to') ?? '');
-  const [amount, setAmount] = useState(() => searchParams.get('amount') ?? '');
+  // QR amounts are native-coin amounts. Token sends keep the amount empty.
+  const [amount, setAmount] = useState('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
