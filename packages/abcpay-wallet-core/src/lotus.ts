@@ -4,6 +4,7 @@ import {
   LOTUS_REGTEST,
   LOTUS_SIGNING_PROFILES,
   decodeLotusRawAddress,
+  decodeLotusTransaction,
   encodeLotusKeyhashAddress,
   lotusBranchLeaf,
   lotusKeyhash,
@@ -21,6 +22,15 @@ import * as paymentCodeModule from './lotus-payment-code';
 export const LOTUS_COIN_TYPE = 10605;
 export const LOTUS_DUST_ATOMS = 26_597;
 export const LOTUS_DEFAULT_FEE_ATOMS = 40_000;
+/** Script charge of one type-1 keyhash spend: `DUP BLAKE3 PUSH32 EQUALVERIFY CHECKSIG`. */
+export const LOTUS_KEYHASH_SCRIPT_CHARGE = 366;
+const LOTUS_FEE_MEASURE_KEY = hexToBytes('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798');
+
+export interface LotusFeeQuote {
+  atomsPerKcu: number;
+  floorAtomsPerKcu: number;
+  dustLimitAtoms: number;
+}
 
 /** Mainnet Lotus v2 descriptor pinned to the live chain identity. */
 export const LOTUS_MAINNET: LotusChainDescriptor = Object.freeze({
@@ -346,27 +356,119 @@ export async function broadcastLotusTx(rawTxHex: string, urls: string[]): Promis
   throw lastError instanceof Error ? lastError : new Error('Lotus Chronik broadcast failed');
 }
 
-export async function getLotusFeeQuote(urls: string[]): Promise<{
+export async function getLotusFeeQuote(urls: string[]): Promise<LotusFeeQuote> {
+  return withLotusClient(urls, async client => {
+    const status = await client.status();
+    const atomsPerKcu = Number(status.feeRate?.atomsPerKcu);
+    const floorAtomsPerKcu = Number(status.feeRate?.floorAtomsPerKcu);
+    const dustLimitAtoms = Number(status.dustLimitAtoms);
+    if (![atomsPerKcu, floorAtomsPerKcu, dustLimitAtoms].every(value => Number.isFinite(value) && value > 0)) {
+      throw new Error('Lotus node did not publish a fee rate');
+    }
+    return { atomsPerKcu, floorAtomsPerKcu, dustLimitAtoms };
+  });
+}
+
+function ceilDiv(numerator: number, denominator: number): number {
+  return Math.floor((numerator + denominator - 1) / denominator);
+}
+
+/** `L(tx)`: 2 cost units per wire byte, plus 366 for each revealed keyhash script. */
+export function lotusTransactionCostUnits(rawHex: string, network: Network = 'livenet'): number {
+  const raw = hexToBytes(rawHex);
+  const tx = decodeLotusTransaction(lotusChainForNetwork(network), raw);
+  let scriptCharge = 0;
+  for (const input of tx.inputs) {
+    if (input.kind !== 'spend') throw new Error('Lotus fee expects spend inputs');
+    for (const witness of input.witnesses) {
+      if (witness.script.length !== 37 || witness.script[0] !== 0x7a || witness.script[36] !== 0xbb) {
+        throw new Error('Lotus fee can only price keyhash spends');
+      }
+      scriptCharge += LOTUS_KEYHASH_SCRIPT_CHARGE;
+    }
+  }
+  return 2 * raw.length + scriptCharge;
+}
+
+export function lotusRelayFeeAtoms(opts: {
+  costUnits: number;
   atomsPerKcu: number;
   floorAtomsPerKcu: number;
   dustLimitAtoms: number;
-}> {
-  try {
-    const status = await withLotusClient(urls, client => client.status());
-    return {
-      atomsPerKcu: Number(status.feeRate?.atomsPerKcu ?? 40_000),
-      floorAtomsPerKcu: Number(status.feeRate?.floorAtomsPerKcu ?? 10_000),
-      dustLimitAtoms: Number(status.dustLimitAtoms ?? LOTUS_DUST_ATOMS)
-    };
-  } catch {
-    return { atomsPerKcu: 40_000, floorAtomsPerKcu: 10_000, dustLimitAtoms: LOTUS_DUST_ATOMS };
-  }
+  coinsSpent: number;
+  coinsCreated: number;
+}): number {
+  const costFee = ceilDiv(opts.costUnits * opts.atomsPerKcu, 1000);
+  const floorFee = ceilDiv(opts.costUnits * opts.floorAtomsPerKcu, 1000);
+  const discount = opts.dustLimitAtoms * Math.max(0, opts.coinsSpent - opts.coinsCreated);
+  return Math.max(floorFee, costFee - discount);
 }
 
+/**
+ * Serialize a payment with fixed-length dummy signatures so the fee can be
+ * priced before the wallet signs. Signature length does not change the cost.
+ */
+export function measureLotusPaymentRaw(tx: UnsignedTx, network: Network = 'livenet'): string {
+  if (tx.inputs.length === 0 || tx.outputs.length === 0) {
+    throw new Error('Lotus transaction needs inputs and outputs');
+  }
+  const chain = lotusChainForNetwork(network);
+  const template = lotusKeyhashTemplate(LOTUS_FEE_MEASURE_KEY);
+  const leafDigest = lotusBranchLeaf(chain, template.script);
+  const inputs = tx.inputs.map(input => ({
+    prevTxid: hexToBytes(input.txid),
+    prevIndex: input.vout,
+    coin: {
+      value: BigInt(input.satoshis),
+      branches: [leafDigest],
+      paths: [[0]]
+    },
+    template,
+    signer: {
+      publicKey: LOTUS_FEE_MEASURE_KEY,
+      sign: () => new Uint8Array(64)
+    }
+  }));
+  const outputs = tx.outputs.map(output => {
+    if (output.lotusBurnBranches) {
+      return {
+        value: 0n,
+        burn: true as const,
+        branches: paymentCodeModule.lotusPaymentCodeBurnBranches(output.lotusBurnBranches),
+        paths: [] as []
+      };
+    }
+    const decoded = decodeLotusWalletAddress(output.address, network);
+    return {
+      value: BigInt(output.satoshis),
+      branches: [hexToBytes(decoded.rootHex)],
+      paths: [[0]]
+    };
+  });
+  return bytesToHex(signLotusTransaction({ chain, inputs, outputs }).raw);
+}
+
+export function priceLotusPayment(
+  tx: UnsignedTx,
+  quote: LotusFeeQuote,
+  network: Network = 'livenet'
+): number {
+  const raw = measureLotusPaymentRaw(tx, network);
+  const coinsCreated = tx.outputs.filter(output => !output.lotusBurnBranches).length;
+  return lotusRelayFeeAtoms({
+    costUnits: lotusTransactionCostUnits(raw, network),
+    atomsPerKcu: quote.atomsPerKcu,
+    floorAtomsPerKcu: quote.floorAtomsPerKcu,
+    dustLimitAtoms: quote.dustLimitAtoms,
+    coinsSpent: tx.inputs.length,
+    coinsCreated
+  });
+}
+
+/** Conservative count-based fee for callers that have not built the transaction yet. */
 export function estimateLotusFeeAtoms(inputCount: number, outputCount: number, atomsPerKcu: number): number {
-  // Native keyhash spends are larger than Bitcoin P2PKH; keep a conservative floor.
-  const costUnits = 180 * inputCount + 90 * outputCount + 80;
-  return Math.max(LOTUS_DEFAULT_FEE_ATOMS, Math.ceil((costUnits * atomsPerKcu) / 1000));
+  const costUnits = 940 + 728 * Math.max(0, inputCount - 1) + 220 * Math.max(0, outputCount - 2);
+  return Math.max(LOTUS_DEFAULT_FEE_ATOMS, ceilDiv(costUnits * atomsPerKcu, 1000));
 }
 
 export function signLotusPayment(

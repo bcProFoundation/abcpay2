@@ -9,9 +9,11 @@ import {
   defaultFeePerKb,
   deriveWalletAddress,
   dustThreshold,
-  estimateLotusFeeAtoms,
   estimateTxSize,
   getLotusFeeQuote,
+  priceLotusPayment,
+  type LotusFeeQuote,
+  type UnsignedTx,
   getTokenMetadata,
   minRelayFeePerKb,
   planTokenSend,
@@ -40,6 +42,68 @@ function generateId(): string {
 }
 
 export const COPAYER_NOT_IN_WALLET = 'Copayer is not a member of this wallet';
+
+function lotusFeeTx(opts: {
+  inputs: ProposalInput[];
+  outputs: Array<{ toAddress: string; amount: number }>;
+  changeAddress?: string;
+  paymentCode?: { notificationBranches: [string, string, string] };
+}): UnsignedTx {
+  const outputs: UnsignedTx['outputs'] = opts.outputs.map(output => ({
+    address: output.toAddress,
+    satoshis: output.amount
+  }));
+  if (opts.paymentCode) {
+    outputs.push({
+      address: '',
+      satoshis: 0,
+      lotusBurnBranches: opts.paymentCode.notificationBranches
+    });
+  }
+  if (opts.changeAddress) {
+    outputs.push({ address: opts.changeAddress, satoshis: 1 });
+  }
+  return {
+    coin: 'xpi',
+    inputs: opts.inputs.map(input => ({
+      txid: input.txid,
+      vout: input.vout,
+      satoshis: input.satoshis,
+      address: input.address,
+      path: input.path,
+      publicKeys: input.publicKeys,
+      redeemScript: input.redeemScript,
+      scriptPubKey: input.scriptPubKey,
+      ephemeralPublicKey: input.ephemeralPublicKey
+    })),
+    outputs
+  };
+}
+
+function settleLotusFee(opts: {
+  inputs: ProposalInput[];
+  outputs: Array<{ toAddress: string; amount: number }>;
+  amount: number;
+  quote: LotusFeeQuote;
+  network: 'livenet' | 'testnet';
+  paymentCode?: { notificationBranches: [string, string, string] };
+  changeStandIn: string;
+}): { fee: number; keepChange: boolean } | null {
+  const totalIn = opts.inputs.reduce((sum, input) => sum + input.satoshis, 0);
+  const feeWithChange = priceLotusPayment(
+    lotusFeeTx({ ...opts, changeAddress: opts.changeStandIn }),
+    opts.quote,
+    opts.network
+  );
+  if (totalIn - opts.amount - feeWithChange >= opts.quote.dustLimitAtoms) {
+    return { fee: feeWithChange, keepChange: true };
+  }
+  const feeWithoutChange = priceLotusPayment(lotusFeeTx(opts), opts.quote, opts.network);
+  if (totalIn - opts.amount >= feeWithoutChange) {
+    return { fee: totalIn - opts.amount, keepChange: false };
+  }
+  return null;
+}
 
 export class TxProposalService {
   private async assertCopayerInWallet(copayerId: string, walletId: string) {
@@ -272,27 +336,50 @@ export class TxProposalService {
         throw new Error('sendMax requires exactly one output');
       }
       const utxos = await walletService.getUtxos(walletId);
-      const max = computeMaxSend({
-        coin: wallet.coin as SupportedCoin,
-        utxos,
-        feePerKb,
-        m: wallet.m,
-        n: wallet.n,
-        outputCount: paymentCode || xecPaymentCode ? 2 : 1,
-        extraBytes: xecPaymentCode ? xecPaymentCodeNotificationOutputSize() - 34 : 0
-      });
-      fee = max.fee;
-      amount = max.amount;
-      proposal.outputs[0].amount = max.amount;
-      inputs = await this.deriveProposalInputs(wallet, walletCopayers, max.inputs);
       changeAddress = undefined;
-      if (coin === 'xpi' && inputs.length > 0) {
+      if (coin === 'xpi') {
         const quote = await getLotusFeeQuote(config.chronik.xpiUrls);
-        const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
-        fee = estimateLotusFeeAtoms(inputs.length, paymentCode ? 2 : 1, quote.atomsPerKcu);
-        amount = totalIn - fee;
-        if (amount < dustThreshold('xpi')) throw new Error('Insufficient funds');
+        const network = wallet.network as 'livenet' | 'testnet';
+        const spendable = utxos
+          .filter(utxo => !utxo.token)
+          .sort((a, b) => b.satoshis - a.satoshis);
+        let best: { inputs: ProposalInput[]; fee: number; amount: number } | undefined;
+        for (let count = 1; count <= spendable.length; count++) {
+          const candidate = await this.deriveProposalInputs(wallet, walletCopayers, spendable.slice(0, count));
+          const candidateFee = priceLotusPayment(
+            lotusFeeTx({
+              inputs: candidate,
+              outputs: proposal.outputs,
+              paymentCode: paymentCode ?? undefined
+            }),
+            quote,
+            network
+          );
+          const totalIn = candidate.reduce((sum, input) => sum + input.satoshis, 0);
+          const candidateAmount = totalIn - candidateFee;
+          if (candidateAmount >= quote.dustLimitAtoms && (!best || candidateAmount > best.amount)) {
+            best = { inputs: candidate, fee: candidateFee, amount: candidateAmount };
+          }
+        }
+        if (!best) throw new Error('Insufficient funds');
+        inputs = best.inputs;
+        fee = best.fee;
+        amount = best.amount;
         proposal.outputs[0].amount = amount;
+      } else {
+        const max = computeMaxSend({
+          coin: wallet.coin as SupportedCoin,
+          utxos,
+          feePerKb,
+          m: wallet.m,
+          n: wallet.n,
+          outputCount: paymentCode || xecPaymentCode ? 2 : 1,
+          extraBytes: xecPaymentCode ? xecPaymentCodeNotificationOutputSize() - 34 : 0
+        });
+        fee = max.fee;
+        amount = max.amount;
+        proposal.outputs[0].amount = max.amount;
+        inputs = await this.deriveProposalInputs(wallet, walletCopayers, max.inputs);
       }
     } else if (!inputs || inputs.length === 0) {
       const utxos = await walletService.getUtxos(walletId);
@@ -310,16 +397,48 @@ export class TxProposalService {
       inputs = await this.deriveProposalInputs(wallet, walletCopayers, selected.inputs);
       if (coin === 'xpi') {
         const quote = await getLotusFeeQuote(config.chronik.xpiUrls);
-        const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
-        fee = estimateLotusFeeAtoms(
-          inputs.length,
-          proposal.outputs.length + (selected.change > 0 ? 1 : 0) + (paymentCode ? 1 : 0),
-          quote.atomsPerKcu
-        );
-        const change = totalIn - amount - fee;
-        if (change < 0) throw new Error('Insufficient funds');
-        if (change < dustThreshold('xpi')) {
-          fee = totalIn - amount;
+        const network = wallet.network as 'livenet' | 'testnet';
+        const settled = settleLotusFee({
+          inputs,
+          outputs: proposal.outputs,
+          amount,
+          quote,
+          network,
+          paymentCode: paymentCode ?? undefined,
+          changeStandIn: inputs[0]!.address
+        });
+        let priced = settled;
+        if (!priced) {
+          const used = new Set(inputs.map(input => `${input.txid}:${input.vout}`));
+          const rest = utxos
+            .filter(utxo => !utxo.token && !used.has(`${utxo.txid}:${utxo.vout}`))
+            .sort((a, b) => b.satoshis - a.satoshis);
+          for (const utxo of rest) {
+            inputs = await this.deriveProposalInputs(wallet, walletCopayers, [
+              ...inputs.map(input => ({
+                txid: input.txid,
+                vout: input.vout,
+                satoshis: input.satoshis,
+                address: input.address,
+                path: input.path
+              })),
+              utxo
+            ]);
+            priced = settleLotusFee({
+              inputs,
+              outputs: proposal.outputs,
+              amount,
+              quote,
+              network,
+              paymentCode: paymentCode ?? undefined,
+              changeStandIn: inputs[0]!.address
+            });
+            if (priced) break;
+          }
+        }
+        if (!priced) throw new Error('Insufficient funds');
+        fee = priced.fee;
+        if (!priced.keepChange) {
           changeAddress = undefined;
         } else if (!changeAddress) {
           const created = await walletService.createAddress(walletId, true);
@@ -358,11 +477,18 @@ export class TxProposalService {
       const totalIn = inputs.reduce((sum, i) => sum + i.satoshis, 0);
       if (coin === 'xpi') {
         const quote = await getLotusFeeQuote(config.chronik.xpiUrls);
-        fee = estimateLotusFeeAtoms(
-          inputs.length,
-          proposal.outputs.length + 1 + (paymentCode ? 1 : 0),
-          quote.atomsPerKcu
-        );
+        const settled = settleLotusFee({
+          inputs,
+          outputs: proposal.outputs,
+          amount,
+          quote,
+          network: wallet.network as 'livenet' | 'testnet',
+          paymentCode: paymentCode ?? undefined,
+          changeStandIn: inputs[0]!.address
+        });
+        if (!settled) throw new Error('Insufficient funds');
+        fee = settled.fee;
+        if (!settled.keepChange) changeAddress = undefined;
       } else {
         const size =
           estimateTxSize(
@@ -376,11 +502,11 @@ export class TxProposalService {
       const dust = dustThreshold(wallet.coin as SupportedCoin);
       const change = totalIn - amount - fee;
       if (change < 0) throw new Error('Insufficient funds');
-      if (change < dust) {
+      if (coin !== 'xpi' && change < dust) {
         // The omitted change becomes part of the fee, so report the actual fee.
         fee = totalIn - amount;
         changeAddress = undefined;
-      } else if (!changeAddress) {
+      } else if (!changeAddress && change > 0) {
         const alternate = await walletService.createAddress(walletId, true);
         changeAddress = { address: alternate.address, path: alternate.path };
       }
