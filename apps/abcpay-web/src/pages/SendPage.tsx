@@ -149,7 +149,16 @@ export function SendPage() {
         ) : (
           <>
             <div>
-              <label className="block text-sm text-[var(--abcpay-muted)] mb-2">Recipient Address</label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-sm text-[var(--abcpay-muted)]">Recipient Address</label>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/scan?for=${wallet.id}`)}
+                  className="text-xs px-3 py-1 rounded-full border border-white/10 text-[var(--abcpay-muted)]"
+                >
+                  Scan QR
+                </button>
+              </div>
               <input
                 value={toAddress}
                 onChange={e => setToAddress(e.target.value)}

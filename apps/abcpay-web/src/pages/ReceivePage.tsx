@@ -147,6 +147,10 @@ export function ReceivePage() {
   const config = COIN_CONFIGS[wallet.coin];
   const showingPaymentCode = receiveMode === 'payment-code' && Boolean(paymentCode);
   const shownReceiveValue = showingPaymentCode ? paymentCode : address;
+  const qrValue =
+    wallet.coin === 'xpi' && shownReceiveValue
+      ? `XPI:${shownReceiveValue.toUpperCase()}`
+      : shownReceiveValue;
   const amountLabel =
     payment?.amount !== undefined ? `+${formatAmount(wallet.coin, payment.amount)}` : '';
 
@@ -193,7 +197,7 @@ export function ReceivePage() {
         {shownReceiveValue && (
           <>
             <div className="inline-block p-4 bg-white rounded-2xl mb-6">
-              <QRCodeSVG value={shownReceiveValue} size={200} />
+              <QRCodeSVG value={qrValue} size={200} />
             </div>
             <p className="text-sm text-[var(--abcpay-muted)] mb-2">
               {showingPaymentCode ? 'Your reusable payment code' : 'Your receiving address'}

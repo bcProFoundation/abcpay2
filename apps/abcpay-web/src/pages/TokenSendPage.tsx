@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { COIN_CONFIGS } from '@bcpros/abcpay-models';
 import type { TokenBalance } from '@bcpros/abcpay-models';
 import { isLotusPaymentCode, isXecPaymentCode, validateAddress } from '@bcpros/abcpay-wallet-core';
@@ -16,12 +16,14 @@ interface PendingSignatures {
 
 export function TokenSendPage() {
   const { id, tokenId } = useParams<{ id: string; tokenId: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { wallets, authFor, credentialsFor, refreshBalances } = useWallets();
   const wallet = wallets.find(w => w.id === id);
 
   const [token, setToken] = useState<TokenBalance | null>(null);
-  const [toAddress, setToAddress] = useState('');
+  const [toAddress, setToAddress] = useState(() => searchParams.get('to') ?? '');
+  // QR amounts are native-coin amounts. Token sends keep the amount empty.
   const [amount, setAmount] = useState('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
@@ -174,7 +176,16 @@ export function TokenSendPage() {
             </div>
 
             <div>
-              <label className="block text-sm text-[var(--abcpay-muted)] mb-2">Recipient Address</label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-sm text-[var(--abcpay-muted)]">Recipient Address</label>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/scan?for=${wallet.id}&token=${tokenId}`)}
+                  className="text-xs px-3 py-1 rounded-full border border-white/10 text-[var(--abcpay-muted)]"
+                >
+                  Scan QR
+                </button>
+              </div>
               <input
                 value={toAddress}
                 onChange={e => setToAddress(e.target.value)}
