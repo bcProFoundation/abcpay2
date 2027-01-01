@@ -8,8 +8,14 @@ import {
   encodeLotusAddressFromPublicKey,
   lotusBroadcastUrls,
   lotusKeyhashFromPublicKey,
+  lotusRelayFeeAtoms,
+  lotusTransactionCostUnits,
+  measureLotusPaymentRaw,
+  priceLotusPayment,
+  signLotusPayment,
   validateLotusAddress
 } from '../lotus';
+import { createLotusPaymentCodeSend, lotusPaymentCodeFromSeed } from '../lotus-payment-code';
 import { bytesToHex } from '../bytes';
 
 const LOTUS_SEED = new Uint8Array(32).fill(7);
@@ -88,5 +94,99 @@ describe('Lotus broadcast nodes', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('Lotus relay fee', () => {
+  const quote = {
+    atomsPerKcu: 77_208,
+    floorAtomsPerKcu: 19_303,
+    dustLimitAtoms: 52_166
+  };
+
+  function paymentFixture() {
+    const creds = createCredentialsFromLotusSeed(LOTUS_SEED);
+    const from = deriveWalletAddress({
+      coin: 'xpi',
+      network: 'livenet',
+      xPubKeys: [creds.xPubKey],
+      m: 1,
+      n: 1,
+      path: 'm/0/0'
+    });
+    const change = deriveWalletAddress({
+      coin: 'xpi',
+      network: 'livenet',
+      xPubKeys: [creds.xPubKey],
+      m: 1,
+      n: 1,
+      path: 'm/1/0'
+    });
+    return { creds, from, change };
+  }
+
+  it('prices the standard 1-in 2-out payment at the published 940 cost units', () => {
+    const { creds, from, change } = paymentFixture();
+    const signed = signLotusPayment(
+      {
+        coin: 'xpi',
+        inputs: [
+          {
+            txid: '11'.repeat(32),
+            vout: 0,
+            satoshis: 1_000_000,
+            path: 'm/0/0',
+            address: from.address,
+            publicKeys: from.publicKeys
+          }
+        ],
+        outputs: [
+          { address: change.address, satoshis: 500_000 },
+          { address: from.address, satoshis: 459_098 }
+        ]
+      },
+      creds.xPrivKey
+    );
+    expect(signed.raw.length / 2).toBe(287);
+    expect(lotusTransactionCostUnits(signed.raw)).toBe(940);
+    expect(
+      lotusRelayFeeAtoms({
+        costUnits: 940,
+        ...quote,
+        coinsSpent: 1,
+        coinsCreated: 2
+      })
+    ).toBe(Math.ceil((940 * quote.atomsPerKcu) / 1000));
+  });
+
+  it('prices a payment-code send above the old 40,902 atom estimate', () => {
+    const { creds, from, change } = paymentFixture();
+    const recipient = lotusPaymentCodeFromSeed(new Uint8Array(32).fill(9));
+    const payment = createLotusPaymentCodeSend(recipient.address, 500_000n, 'livenet');
+    const tx = {
+      coin: 'xpi' as const,
+      inputs: [
+        {
+          txid: '11'.repeat(32),
+          vout: 0,
+          satoshis: 1_000_000,
+          path: 'm/0/0',
+          address: from.address,
+          publicKeys: from.publicKeys
+        }
+      ],
+      outputs: [
+        { address: payment.destinationAddress, satoshis: 500_000 },
+        { address: change.address, satoshis: 459_098 },
+        { address: '', satoshis: 0, lotusBurnBranches: payment.notificationBranches }
+      ]
+    };
+    const measured = measureLotusPaymentRaw(tx);
+    const signed = signLotusPayment(tx, creds.xPrivKey);
+    expect(measured.length).toBe(signed.raw.length);
+    expect(lotusTransactionCostUnits(signed.raw)).toBe(1_154);
+    const fee = priceLotusPayment(tx, quote);
+    expect(fee).toBe(Math.ceil((1_154 * quote.atomsPerKcu) / 1000));
+    expect(fee).toBeGreaterThan(40_902);
   });
 });
