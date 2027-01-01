@@ -6,6 +6,8 @@ AbcPay XEC payment codes are public, reusable receive identifiers. A sender pays
 
 - Network HRP: `xec` on livenet, `xect` on testnet
 - Encoding: Bech32m, checksum included, no `:` separator
+- Encoded length: 114 characters on livenet, 115 on testnet. Decoders must allow these lengths; the common 90-character Bech32 limit rejects every code.
+- Accept uniformly lowercase or uniformly uppercase codes. Reject mixed case.
 - Payload, 65 bytes:
   - `0x01` version
   - 32-byte scan x-only public key

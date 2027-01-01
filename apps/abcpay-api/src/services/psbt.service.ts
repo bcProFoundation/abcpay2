@@ -38,7 +38,9 @@ export class PsbtService {
       outputs: proposal.outputs,
       amount: proposal.amount,
       fee: proposal.fee,
-      changeAddress: proposal.changeAddress
+      changeAddress: proposal.changeAddress,
+      lotusPaymentCode: proposal.lotusPaymentCode,
+      xecPaymentCode: proposal.xecPaymentCode
     });
     const outputMeta = proposal.outputs.map(output =>
       output.atoms !== undefined
@@ -97,13 +99,20 @@ export class PsbtService {
       .where(eq(copayers.copayerId, copayerId))
       .limit(1);
     if (!copayer) throw new Error('Copayer is not a member of this wallet');
-    const inputs = (proposal.inputs ?? []) as Array<{ path: string }>;
+    const inputs = (proposal.inputs ?? []) as Array<{ path: string; publicKeys?: string[] }>;
+    const ownKeyFor = (input: { path: string; publicKeys?: string[] } | undefined) => {
+      if (!input?.path) throw new Error('PSBT: input index out of range');
+      if (input.path.startsWith('payment-code/')) {
+        const key = input.publicKeys?.[0];
+        if (!key) throw new Error('Payment-code input is missing its public key');
+        return key.toLowerCase();
+      }
+      return derivePublicKey(copayer.xPubKey, input.path).toLowerCase();
+    };
 
     let next = psbt;
     for (const signature of signatures) {
-      const path = inputs[signature.inputIndex]?.path;
-      if (!path) throw new Error('PSBT: input index out of range');
-      const ownKey = derivePublicKey(copayer.xPubKey, path).toLowerCase();
+      const ownKey = ownKeyFor(inputs[signature.inputIndex]);
       if (signature.pubKeyHex.toLowerCase() !== ownKey) {
         throw new Error('Signatures may only be attached for your own keys');
       }
@@ -115,7 +124,7 @@ export class PsbtService {
     }
 
     const mirror = next.inputs.map((input, index) => {
-      const pubKeyHex = derivePublicKey(copayer.xPubKey, inputs[index]!.path).toLowerCase();
+      const pubKeyHex = ownKeyFor(inputs[index]);
       const found = input.partialSigs.find(sig => sig.pubKeyHex.toLowerCase() === pubKeyHex);
       return found?.signatureHex ?? '';
     });

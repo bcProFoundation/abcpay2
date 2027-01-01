@@ -27,6 +27,20 @@ function saveKnown(walletId: string, outpoints: string[]): void {
   }
 }
 
+async function registerDestinations(
+  auth: AuthContext,
+  destinations: Array<{
+    address: string;
+    notificationOutpoint: string;
+    ephemeralPublicKey: string;
+    destinationPublicKey?: string;
+  }>
+): Promise<void> {
+  for (let offset = 0; offset < destinations.length; offset += 100) {
+    await api.registerPaymentCodeAddresses(auth, destinations.slice(offset, offset + 100));
+  }
+}
+
 /** Scan public payment-code notifications and register any destinations this wallet recognizes. */
 export async function syncLotusPaymentCode(opts: {
   auth: AuthContext;
@@ -46,7 +60,7 @@ export async function syncLotusPaymentCode(opts: {
       knownOutpoints: loadKnown(opts.auth.walletId)
     });
     if (recognized.targets.length > 0) {
-      await api.registerPaymentCodeAddresses(
+      await registerDestinations(
         opts.auth,
         recognized.targets.map(target => ({
           address: target.destinationAddress,
@@ -90,7 +104,7 @@ export async function syncXecPaymentCode(opts: {
     knownOutpoints: loadKnown(opts.auth.walletId)
   });
   if (recognized.targets.length > 0) {
-    await api.registerPaymentCodeAddresses(
+    await registerDestinations(
       opts.auth,
       recognized.targets.map(target => ({
         address: target.destinationAddress,

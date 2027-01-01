@@ -208,7 +208,11 @@ export function decodeXecPaymentCode(
   address: string,
   network: Network = 'livenet'
 ): { address: string; code: XecPaymentCode } {
-  const trimmed = address.trim().toLowerCase();
+  const raw = address.trim();
+  const hasLower = /[a-z]/.test(raw);
+  const hasUpper = /[A-Z]/.test(raw);
+  if (hasLower && hasUpper) throw new Error('Invalid XEC payment code');
+  const trimmed = raw.toLowerCase();
   const hrp = hrpFor(network);
   if (!trimmed.startsWith(`${hrp}1`)) {
     throw new Error('Invalid XEC payment code');
@@ -546,7 +550,7 @@ export async function listXecPaymentCodeNotifications(
   const unconfirmed = await chronik.lokadId(XEC_PAYMENT_CODE_LOKAD_HEX).unconfirmedTxs();
   take(unconfirmed.txs);
 
-  for (let page = 0; page < 100; page++) {
+  for (let page = 0; ; page++) {
     const history = await chronik.lokadId(XEC_PAYMENT_CODE_LOKAD_HEX).history(page, 200);
     take(history.txs);
     if (history.txs.length === 0 || page + 1 >= history.numPages) break;

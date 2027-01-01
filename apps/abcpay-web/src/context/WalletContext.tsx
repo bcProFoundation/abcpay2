@@ -862,6 +862,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, [refreshBalancesOnce]);
 
   const walletIds = wallets.map(wallet => wallet.id).join(',');
+  const watchesXecPaymentCodes = wallets.some(wallet => wallet.coin === 'xec' && wallet.n === 1);
   useEffect(() => {
     if (wallets.length > 0) {
       void refreshBalances();
@@ -870,6 +871,16 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     // events keep balances current after that; pull-to-reload for a hard sync.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [walletIds]);
+
+  // Payment-code destinations are unknown until a scan registers them, so a
+  // payment cannot arrive as activity on an already-watched address.
+  useEffect(() => {
+    if (!watchesXecPaymentCodes) return;
+    const timer = window.setInterval(() => {
+      void refreshBalances();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [watchesXecPaymentCodes, refreshBalances]);
 
   return (
     <WalletContext.Provider

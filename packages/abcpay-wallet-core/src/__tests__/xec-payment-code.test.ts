@@ -22,7 +22,11 @@ describe('XEC payment codes', () => {
     const derived = xecPaymentCodeFromMnemonic(creds.mnemonic, creds.accountPath);
     expect(derived.address.startsWith('xec1')).toBe(true);
     expect(derived.address.includes(':')).toBe(false);
+    expect(derived.address).toHaveLength(114);
     expect(decodeXecPaymentCode(derived.address).address).toBe(derived.address);
+    expect(decodeXecPaymentCode(derived.address.toUpperCase()).address).toBe(derived.address);
+    expect(() => decodeXecPaymentCode(`X${derived.address.slice(1)}`)).toThrow(/Invalid XEC payment code/);
+    expect(xecPaymentCodeFromMnemonic(creds.mnemonic, creds.accountPath, 'testnet').address).toHaveLength(115);
     expect(validateAddress('xec', derived.address)).toBe(false);
     expect(validateXecRecipient(derived.address)).toBe(true);
     expect(xecPaymentCodeFromMnemonic(creds.mnemonic, creds.accountPath).address).toBe(derived.address);

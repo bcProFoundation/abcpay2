@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { COIN_CONFIGS } from '@bcpros/abcpay-models';
 import {
   dustThreshold,
@@ -19,12 +19,13 @@ interface PendingSignatures {
 
 export function SendPage() {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { wallets, authFor, credentialsFor, refreshBalances } = useWallets();
   const wallet = wallets.find(w => w.id === id);
 
-  const [toAddress, setToAddress] = useState('');
-  const [amount, setAmount] = useState('');
+  const [toAddress, setToAddress] = useState(() => searchParams.get('to') ?? '');
+  const [amount, setAmount] = useState(() => searchParams.get('amount') ?? '');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');

@@ -8,10 +8,11 @@ const app = createApp();
 
 try {
   await ensureUniqueWalletAddresses();
-  await ensurePaymentCodeColumns();
 } catch (err) {
   console.warn('[cws] address uniqueness check failed:', (err as Error).message);
 }
+
+await ensurePaymentCodeColumns();
 
 console.log(`Chronik Wallet Service starting on port ${config.port}`);
 console.log(
