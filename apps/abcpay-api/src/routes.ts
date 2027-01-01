@@ -19,6 +19,7 @@ import {
   listXecPaymentCodeNotifications
 } from '@bcpros/abcpay-wallet-core';
 import { walletService } from './services/wallet.service';
+import { fetchGitHubWebBuild } from './services/web-integrity.service';
 import { COPAYER_NOT_IN_WALLET, txProposalService } from './services/tx-proposal.service';
 import { psbtService } from './services/psbt.service';
 import { envelopeService, EnvelopeError } from './services/envelope.service';
@@ -53,6 +54,15 @@ export function createApp() {
   };
 
   app.get('/health', c => c.json({ status: 'ok', version: '0.2.0', coins: ['xec', 'doge', 'xpi'] }));
+
+  app.get('/v1/web-integrity/', async c => {
+    try {
+      const build = await fetchGitHubWebBuild(c.req.query('commit'));
+      return c.json(build);
+    } catch (err) {
+      return c.json({ code: 'BAD_GATEWAY', message: (err as Error).message }, 502);
+    }
+  });
 
   app.get('/v5/node-info', c =>
     c.json(
